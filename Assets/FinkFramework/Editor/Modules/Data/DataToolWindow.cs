@@ -9,6 +9,12 @@ namespace FinkFramework.Editor.Modules.Data
     /// </summary>
     public class DataToolWindow : EditorWindow
     {
+        private const string DataCleanupScope =
+            "• 项目下的 FinkFramework_Data/AutoExport\n" +
+            "• 本地持久化目录下的 FinkFramework_Data\n" +
+            "• StreamingAssets/FinkFramework_Data 下的 DataBinary/、DataJson/ 和 data-manifest.json\n\n" +
+            "StreamingAssets 中的本地化文件及其他同级目录会保留。\n\n";
+
         private Vector2 scroll;
         private Vector2 contentScrollPosition;
         private string logOutput = "";
@@ -40,11 +46,9 @@ namespace FinkFramework.Editor.Modules.Data
                 {
                     if (FFEditorGUI.ConfirmAction(
                             "确认执行一键处理",
-                            "即将执行以下操作：\n\n" +
-                            "1. 清空 FinkFramework_Data/AutoExport 下的全部文件\n" +
-                            "2. 重新生成 Excel 对应的 C# 数据类\n" +
-                            "3. 重新解析并导出所有数据（JSON / Binary）\n\n" +
-                            "此操作不会影响 FinkFramework_Data/DataTables 中的 Excel 文件。\n\n" +
+                            "即将清理以下数据，再重新生成 C# 数据类并导出数据表。\n\n" +
+                            DataCleanupScope +
+                            "Excel 源文件会保留。\n\n" +
                             "是否继续？"
                         ))
                     {
@@ -59,10 +63,8 @@ namespace FinkFramework.Editor.Modules.Data
                 {
                     if (FFEditorGUI.ConfirmAction(
                             "危险操作确认",
-                            "即将清空所有已导出的数据文件。\n\n" +
-                            "将影响：\n" +
-                            "- FinkFramework_Data/AutoExport 目录下的全部文件\n" +
-                            "- 持久化数据中FinkFramework_Data目录下的全部文件\n\n" +
+                            "即将清理以下数据。\n\n" +
+                            DataCleanupScope +
                             "此操作不可撤销。\n\n" +
                             "是否确认清空？"
                         ))

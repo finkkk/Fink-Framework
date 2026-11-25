@@ -24,35 +24,17 @@ namespace FinkFramework.Editor.Modules.Data
             string externalDataPath = Path.Combine(DataPipelinePath.ProjectRoot, "FinkFramework_Data/AutoExport");
             try
             {
-                void SafeDelete(string path)
+                if (Directory.Exists(externalDataPath))
+                    ClearDirectory(externalDataPath);
+                else
                 {
-                    if (Directory.Exists(path))
-                    {
-                        Directory.Delete(path, true);
-                        Directory.CreateDirectory(path);
-                        LogUtil.Success("DataCleanTool", $"已清空目录: {path}");
-                    }
-                    else
-                    {
-                        Directory.CreateDirectory(path);
-                        LogUtil.Warn("DataCleanTool", $"未发现目录，已自动创建: {path}");
-                    }
+                    Directory.CreateDirectory(externalDataPath);
+                    LogUtil.Warn("DataCleanTool", $"未发现目录，已自动创建: {externalDataPath}");
                 }
-                SafeDelete(externalDataPath);
                 if (Directory.Exists(persistentPath))
-                {
-                    Directory.Delete(persistentPath, true);
-                    Directory.CreateDirectory(persistentPath);
-                    LogUtil.Success("DataCleanTool", $"已清空目录: {persistentPath}");
-                }
+                    ClearDirectory(persistentPath);
 #if UNITY_EDITOR
-                // 仅在编辑器环境清空 StreamingAssets
-                if (Directory.Exists(streamingPath))
-                {
-                    Directory.Delete(streamingPath, true);
-                    Directory.CreateDirectory(streamingPath);
-                    LogUtil.Success("DataCleanTool", $"已清空目录: {streamingPath}");
-                }
+                ClearStreamingExports(streamingPath);
 #endif
                 AssetDatabase.Refresh();
                 return true;
@@ -62,6 +44,30 @@ namespace FinkFramework.Editor.Modules.Data
                 LogUtil.Error("DataCleanTool", $"清空数据失败: {ex.Message}");
                 return false;
             }
+        }
+
+        private static void ClearStreamingExports(string streamingPath)
+        {
+            // 普通数据表的两种导出格式共用清单，切换模式时也需要清掉上一种格式的产物。
+            foreach (string directory in new[] { "DataBinary", "DataJson" })
+            {
+                string path = Path.Combine(streamingPath, directory);
+                if (Directory.Exists(path)) ClearDirectory(path);
+            }
+
+            string manifest = Path.Combine(streamingPath, "data-manifest.json");
+            if (File.Exists(manifest))
+            {
+                File.Delete(manifest);
+                LogUtil.Success("DataCleanTool", $"已删除数据表清单: {manifest}");
+            }
+        }
+
+        private static void ClearDirectory(string path)
+        {
+            Directory.Delete(path, true);
+            Directory.CreateDirectory(path);
+            LogUtil.Success("DataCleanTool", $"已清空目录: {path}");
         }
     }
 }

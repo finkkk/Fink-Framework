@@ -22,7 +22,7 @@ namespace FinkFramework.Runtime.Environments
         /// <summary>
         /// 框架版本号
         /// </summary>
-        public const string FrameworkVersion = "1.1.6";
+        public const string FrameworkVersion = "1.1.7";
 
         #endregion
 
