@@ -74,6 +74,7 @@ Assets/FinkFramework/
 
 框架感谢以下开源项目与社区贡献者提供的支持与启发：
 
+- [唐老狮 Unity 程序基础小框架课程](https://www.yxtown.com/goods/show/32)
 - [Odin Serializer](https://github.com/TeamSirenix/odin-serializer)
 - [UniTask](https://github.com/Cysharp/UniTask)
 - [ExcelDataReader](https://github.com/ExcelDataReader/ExcelDataReader)
