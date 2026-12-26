@@ -73,6 +73,11 @@ namespace FinkFramework.Editor.Modules.Settings.Providers
                 if (GUILayout.Button("刷新分组列表")) Invalidate();
             }
             else EditorGUILayout.HelpBox("使用框架内置 Mixer 的 Master / Music / SFX 分组。", MessageType.Info);
+            if (GUILayout.Button("定位框架内置 Mixer"))
+            {
+                var builtInMixer = Resources.Load<AudioMixer>("FinkFramework/Audio/MasterMixer");
+                if (builtInMixer) EditorGUIUtility.PingObject(builtInMixer);
+            }
             initialGroupCheck = false;
             EditorGUILayout.HelpBox("音乐和音效输出须位于全局分组内。播放器音量＝全局音量 × 音乐或音效音量，无需暴露 Mixer 参数。其他分组、效果和 Snapshot 由用户自行管理。", MessageType.Info);
             if (serializedObject.ApplyModifiedProperties())
