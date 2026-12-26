@@ -172,7 +172,8 @@ namespace FinkFramework.Runtime.Localization
             {
                 bool useRightToLeft = rightToLeft || tmpTextOriginalRightToLeft;
                 tmpText.isRightToLeftText = useRightToLeft;
-                tmpText.alignment = useRightToLeft
+                // 仅当方向相对预制体原始设定发生切换时才镜像对齐，避免对原生 RTL 文本二次翻转。
+                tmpText.alignment = useRightToLeft && !tmpTextOriginalRightToLeft
                     ? MirrorTmpAlignment(tmpTextOriginalAlignment)
                     : tmpTextOriginalAlignment;
                 tmpText.text = value;

@@ -294,6 +294,35 @@ namespace FinkFramework.Editor.Modules.Localization
                 return false;
             }
 
+            var expectedKeyMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in expected.keys ?? new List<LocalizationManifestKey>())
+            {
+                if (entry == null || string.IsNullOrEmpty(entry.key) || !expectedKeyMap.TryAdd(entry.key, entry.category ?? string.Empty))
+                {
+                    message = "期望本地化清单包含空或重复的 Key 映射。";
+                    return false;
+                }
+            }
+
+            var actualKeyMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in actual.keys ?? new List<LocalizationManifestKey>())
+            {
+                if (entry == null || string.IsNullOrEmpty(entry.key) || !actualKeyMap.TryAdd(entry.key, entry.category ?? string.Empty))
+                {
+                    message = "本地化运行时清单包含空或重复的 Key 映射。请重新生成清单。";
+                    return false;
+                }
+            }
+
+            if (expectedKeyMap.Count != actualKeyMap.Count
+                || expectedKeyMap.Any(pair =>
+                    !actualKeyMap.TryGetValue(pair.Key, out string actualCat)
+                    || !string.Equals(pair.Value, actualCat, StringComparison.Ordinal)))
+            {
+                message = "本地化运行时清单的 keys 映射与源目录不一致。请保存并同步运行时副本。";
+                return false;
+            }
+
             return true;
         }
 

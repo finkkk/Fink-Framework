@@ -1,6 +1,5 @@
 ﻿using System.Collections;
 using System.Collections.Generic;
-using System.Linq;
 using FinkFramework.Runtime.Mono;
 using FinkFramework.Runtime.Pool;
 using FinkFramework.Runtime.Singleton;
@@ -38,10 +37,6 @@ namespace FinkFramework.Runtime.Timer
         /// </summary>
         private readonly Dictionary<int, TimerItem> realTimerDic = new();
         /// <summary>
-        /// 待移除列表（为了防止边遍历边删除 只能先记录要删除的元素后续执行删除）
-        /// </summary>
-        private readonly List<TimerItem> delList = new();
-        /// <summary>
         /// 计时器协同程序(受scale影响)
         /// </summary>
         private Coroutine timer;
@@ -65,8 +60,12 @@ namespace FinkFramework.Runtime.Timer
         {
             if (!isRunningTimer)
             {
-                timer = MonoManager.Instance.StartCoroutine(StartTiming(false, timerDic));
-                realTimer = MonoManager.Instance.StartCoroutine(StartTiming(true, realTimerDic));
+                MonoManager monoManager = MonoManager.Instance;
+                if (!monoManager)
+                    return;
+
+                timer = monoManager.StartCoroutine(StartTiming(false, timerDic));
+                realTimer = monoManager.StartCoroutine(StartTiming(true, realTimerDic));
                 isRunningTimer = true;
             }
         }
@@ -97,8 +96,25 @@ namespace FinkFramework.Runtime.Timer
         /// 开启计时器的协程
         /// </summary>
         /// <returns></returns>
+        private static bool IsSameActiveTimer(
+            Dictionary<int, TimerItem> targetTimers,
+            TimerItem item,
+            int keyId,
+            int version)
+        {
+            return item.version == version
+                && item.isRunning
+                && targetTimers.TryGetValue(keyId, out TimerItem current)
+                && ReferenceEquals(current, item);
+        }
+
         private IEnumerator StartTiming(bool isRealTime, Dictionary<int, TimerItem> targetTimers)
         {
+            var snapshot = new List<TimerItem>();
+            var delList = new List<TimerItem>();
+            float lastTime = isRealTime ? Time.unscaledTime : Time.time;
+            float remainderMs = 0f;
+
             while (true)
             {
                 // 每间隔一百毫秒进行计时（即最小分度值为100毫秒）
@@ -110,55 +126,97 @@ namespace FinkFramework.Runtime.Timer
                 {
                     yield return waitForSeconds;
                 }
-               
-                foreach (var item in targetTimers.Values.ToList())
+
+                float now = isRealTime ? Time.unscaledTime : Time.time;
+                float elapsedMs = (now - lastTime) * 1000f;
+                lastTime = now;
+                if (elapsedMs > 0f)
+                    remainderMs += elapsedMs;
+
+                int deltaMs = (int)remainderMs;
+                if (deltaMs <= 0 || targetTimers.Count == 0)
+                {
+                    if (targetTimers.Count == 0)
+                        remainderMs = 0f;
+                    continue;
+                }
+                remainderMs -= deltaMs;
+
+                snapshot.Clear();
+                snapshot.AddRange(targetTimers.Values);
+
+                foreach (var item in snapshot)
                 {
                     if (!item.isRunning)
                     {
                         continue;
                     }
+
+                    int keyId = item.keyID;
+                    int version = item.version;
+
                     // -------------------------------
                     // 处理间隔回调
                     if (item.onInterval != null && item.maxIntervalTime > 0)
                     {
-                        // 若有间隔需求 则每次计时最小分度值的时候记录一次（乘以1000是秒转换为毫秒）
-                        item.intervalTime -= (int)(countInterval * 1000);
+                        // 使用真实经过时间扣减，避免低帧率或卡顿造成固定 100ms 漂移。
+                        item.intervalTime -= deltaMs;
                         // 满足一次间隔时间执行
                         while (item.intervalTime <= 0)
                         {
-                            // 执行间隔时间的回调
+                            // 先推进间隔时间，避免回调内 ResetTimer 被覆盖或 RemoveTimer 清零后死循环。
+                            item.intervalTime += item.maxIntervalTime;
+                            UnityAction intervalCallback = item.onInterval;
                             try
                             {
-                                item.onInterval?.Invoke();
+                                intervalCallback?.Invoke();
                             }
                             catch (System.Exception exception)
                             {
-                                LogUtil.Error("Timer", $"计时器 {item.keyID} 的间隔回调异常：{exception}");
+                                LogUtil.Error("Timer", $"计时器 {keyId} 的间隔回调异常：{exception}");
                             }
-                            // 重置间隔时间
-                            item.intervalTime += item.maxIntervalTime;
+
+                            if (!IsSameActiveTimer(targetTimers, item, keyId, version)
+                                || item.onInterval == null
+                                || item.maxIntervalTime <= 0)
+                            {
+                                break;
+                            }
                         }
                     }
+
+                    // 间隔回调可能已停止、移除或复用该对象。
+                    if (!IsSameActiveTimer(targetTimers, item, keyId, version))
+                    {
+                        continue;
+                    }
+
                     // -------------------------------
                     // 处理总时间
                     if (item.allTime > 0)// 只有正数才倒计时
                     {
-                        item.allTime -= (int)(countInterval * 1000);
+                        item.allTime -= deltaMs;
                         // 计时时间到 需要执行计时完毕的回调
                         if (item.allTime <= 0)
                         {
+                            UnityAction overCallback = item.onOver;
                             try
                             {
-                                item.onOver?.Invoke();
+                                overCallback?.Invoke();
                             }
                             catch (System.Exception exception)
                             {
-                                LogUtil.Error("Timer", $"计时器 {item.keyID} 的完成回调异常：{exception}");
+                                LogUtil.Error("Timer", $"计时器 {keyId} 的完成回调异常：{exception}");
                             }
-                            delList.Add(item);
+
+                            if (item.version == version
+                                && targetTimers.TryGetValue(keyId, out TimerItem current)
+                                && ReferenceEquals(current, item))
+                            {
+                                delList.Add(item);
+                            }
                         }
-                    }  
-                    
+                    }
                 }
                 // 移除 待移除列表中的计时器
                 foreach (var t in delList)
@@ -190,6 +248,12 @@ namespace FinkFramework.Runtime.Timer
         /// <returns>返回唯一ID 用于外部控制对应计时器</returns>
         public int CreateTimer(bool isRealTimer,int allTime, UnityAction onOver, int intervalTime = 0, UnityAction onInterval = null,bool isRunning = true)
         {
+            if (allTime == 0 && (intervalTime <= 0 || onInterval == null))
+            {
+                onOver?.Invoke();
+                return -1;
+            }
+
             //构建唯一ID
             int keyID = ++TIMER_KEY;
             //从缓存池取出对应的计时器
@@ -313,10 +377,7 @@ namespace FinkFramework.Runtime.Timer
             var id = CreateTimer(
                 isRealTimer,
                 delay,
-                () =>
-                {
-                    callback?.Invoke();
-                }
+                callback
             );
 
             return id;

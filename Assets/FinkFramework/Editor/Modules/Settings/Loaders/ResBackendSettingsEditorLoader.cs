@@ -23,7 +23,7 @@ namespace FinkFramework.Editor.Modules.Settings.Loaders
         /// <returns>已有或新创建的子配置；路径冲突时抛出配置错误。</returns>
         public static AssetBundleBackendSettingsAsset GetOrCreateAssetBundleSettings(ResourceBackendSettingsAsset settings)
             => SettingsAssetEditorUtility.Bind(settings, settings.AssetBundleSettings,
-                "Assets/FinkFramework_Assets/Resources/FinkFramework/Settings/AssetBundleBackendSettings.asset",
+                "Assets/FinkFramework_Assets/Resources/FinkFramework/Settings/AssetBundleBackendSettingsAsset.asset",
                 value => settings.AssetBundleSettings = value);
 
         /// <summary>加载或创建 Addressables 子配置并绑定到资源后端配置，必须在主线程调用。</summary>
@@ -31,7 +31,7 @@ namespace FinkFramework.Editor.Modules.Settings.Loaders
         /// <returns>已有或新创建的子配置；路径冲突时抛出配置错误。</returns>
         public static AddressablesBackendSettingsAsset GetOrCreateAddressablesSettings(ResourceBackendSettingsAsset settings)
             => SettingsAssetEditorUtility.Bind(settings, settings.AddressablesSettings,
-                "Assets/FinkFramework_Assets/Resources/FinkFramework/Settings/AddressablesBackendSettings.asset",
+                "Assets/FinkFramework_Assets/Resources/FinkFramework/Settings/AddressablesBackendSettingsAsset.asset",
                 value => settings.AddressablesSettings = value);
 
     }

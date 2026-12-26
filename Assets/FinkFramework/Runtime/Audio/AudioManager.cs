@@ -32,6 +32,7 @@ namespace FinkFramework.Runtime.Audio
         private AudioSource musicPlayer;
         private GameObject soundPlayers;
         private string musicPath;
+        private int musicClearGen;
         private int musicRequest;
         private int soundRequest;
         private bool soundIsPlay = true;
@@ -103,15 +104,16 @@ namespace FinkFramework.Runtime.Audio
         {
             EnsureReady();
             int request = ++musicRequest;
+            int loadGen = ResManager.Instance.ClearGeneration;
             var clip = ResManager.Instance.Load<AudioClip>(fullPath);
             if (!clip) return;
             var source = CreateAudioSource(true, null);
             if (!IsCurrent(source, true, request))
             {
-                ReleaseLoadedClip(fullPath);
+                ReleaseLoadedClip(fullPath, loadGen);
                 return;
             }
-            CommitMusic(source, clip, true, fullPath);
+            CommitMusic(source, clip, true, fullPath, loadGen);
         }
 
         /// <summary>异步加载并循环播放音乐，返回框架持有的播放器。失败或请求失效时返回 null。</summary>
@@ -149,16 +151,29 @@ namespace FinkFramework.Runtime.Audio
                 musicPlayer.Stop();
                 musicPlayer.clip = null;
             }
-            ReleaseLoadedClip(musicPath);
-            musicPath = null;
+            ReleaseMusicClip();
+        }
+
+        /// <summary>暂停当前音乐播放器。</summary>
+        public void PauseMusic()
+        {
+            EnsureReady();
+            if (musicPlayer) musicPlayer.Pause();
+        }
+
+        /// <summary>恢复当前暂停的音乐播放器。</summary>
+        public void ResumeMusic()
+        {
+            EnsureReady();
+            if (musicPlayer) musicPlayer.UnPause();
         }
 
         /// <summary>暂停当前音乐播放器。</summary>
         /// <param name="name">当前只有一个音乐播放器，该参数不参与查找。</param>
+        [Obsolete("请使用无参 PauseMusic()，并配合 ResumeMusic() 恢复播放。")]
         public void PauseMusic(string name)
         {
-            EnsureReady();
-            if (musicPlayer) musicPlayer.Pause();
+            PauseMusic();
         }
 
         /// <summary>设置框架音乐分类音量，与全局音量相乘，立即影响当前及后续音乐。无需暴露 Mixer 参数。</summary>
@@ -191,10 +206,11 @@ namespace FinkFramework.Runtime.Audio
                 return null;
             }
             int request = soundRequests[source];
+            int loadGen = ResManager.Instance.ClearGeneration;
             var clip = ResManager.Instance.Load<AudioClip>(fullPath);
             if (!clip || !IsCurrent(source, false, request))
             {
-                if (clip) ReleaseLoadedClip(fullPath);
+                if (clip) ReleaseLoadedClip(fullPath, loadGen);
                 if (IsCurrent(source, false, request)) StopSoundInternal(source);
                 callback?.Invoke(null);
                 return null;
@@ -302,18 +318,28 @@ namespace FinkFramework.Runtime.Audio
         {
             AudioClip clip = null;
             bool committed = false;
+            int loadGen = ResManager.Instance.ClearGeneration;
             try
             {
                 if (!IsCurrent(source, isMusic, request)) return;
                 var resource = ResManager.Instance.LoadAsyncHandle<AudioClip>(path);
                 while (!resource.IsDone)
                 {
+                    if (!IsCurrent(source, isMusic, request))
+                    {
+                        resource.Completed += completed =>
+                        {
+                            if (completed.Result)
+                                ReleaseLoadedClip(path, loadGen);
+                        };
+                        return;
+                    }
                     operation.SetProgress(resource.Progress);
                     await UniTask.Yield();
                 }
                 clip = resource.Result;
                 if (!clip || !IsCurrent(source, isMusic, request)) return;
-                if (isMusic) CommitMusic(source, clip, isLoop, path);
+                if (isMusic) CommitMusic(source, clip, isLoop, path, loadGen);
                 else PlaySoundClip(source, clip, isLoop, path);
                 committed = true;
                 operation.SetResult(clip);
@@ -327,7 +353,7 @@ namespace FinkFramework.Runtime.Audio
                 if (!IsEnabled) ShutdownInternal();
                 if (!committed)
                 {
-                    if (clip) ReleaseLoadedClip(path);
+                    if (clip) ReleaseLoadedClip(path, loadGen);
                     if (!isMusic && IsCurrent(source, false, request)) StopSoundInternal(source);
                     operation.SetFailed();
                 }
@@ -355,10 +381,21 @@ namespace FinkFramework.Runtime.Audio
             ReleaseSoundClip(source);
             if (source)
             {
-                // 非调试模式的对象池不会重新挂父节点，先脱离业务/临时容器，避免回收后被父对象误删。
-                source.transform.SetParent(null, true);
+                // 非调试模式下回收到常驻容器下，避免停留在附加场景根节点随卸载被销毁。
+                Transform returnParent = !PoolManager.debugMode ? EnsureSoundPlayersRoot() : null;
+                source.transform.SetParent(returnParent, false);
                 PoolManager.Instance.Despawn(source.gameObject);
             }
+        }
+
+        private Transform EnsureSoundPlayersRoot()
+        {
+            if (!soundPlayers)
+            {
+                soundPlayers = new GameObject("SoundPlayers");
+                Object.DontDestroyOnLoad(soundPlayers);
+            }
+            return soundPlayers.transform;
         }
 
         private AudioSource CreateAudioSource(bool isMusic, GameObject fatherObj)
@@ -397,10 +434,7 @@ namespace FinkFramework.Runtime.Audio
             source.mute = false;
             Transform parent = fatherObj ? fatherObj.transform : null;
             if (!parent && !PoolManager.debugMode)
-            {
-                if (!soundPlayers) soundPlayers = new GameObject("SoundPlayers");
-                parent = soundPlayers.transform;
-            }
+                parent = EnsureSoundPlayersRoot();
             // 池复用后重新贴合跟随目标，不能继承上次播放的世界坐标或父节点偏移。
             source.transform.SetParent(parent, false);
             source.transform.localPosition = Vector3.zero;
@@ -408,13 +442,31 @@ namespace FinkFramework.Runtime.Audio
             return source;
         }
 
-        private void CommitMusic(AudioSource source, AudioClip clip, bool isLoop, string path)
+        private void CommitMusic(AudioSource source, AudioClip clip, bool isLoop, string path, int loadGen)
         {
             source.Stop();
             source.clip = null;
-            ReleaseLoadedClip(musicPath);
+            ReleaseMusicClip();
             musicPath = path;
+            musicClearGen = loadGen;
+            // 锁定当前播放的 BGM，确保切场景 ClearDic() 不会提前卸载。
+            ResManager.TryGetInstance()?.SetPinned<AudioClip>(musicPath, true);
             PlayAudioClip(source, clip, isLoop, true);
+        }
+
+        private void ReleaseMusicClip()
+        {
+            if (string.IsNullOrWhiteSpace(musicPath))
+            {
+                musicPath = null;
+                return;
+            }
+
+            string path = musicPath;
+            int loadGen = musicClearGen;
+            musicPath = null;
+            ResManager.TryGetInstance()?.SetPinned<AudioClip>(path, false);
+            ReleaseLoadedClip(path, loadGen);
         }
 
         private void PlaySoundClip(AudioSource source, AudioClip clip, bool isLoop, string path)
@@ -468,6 +520,8 @@ namespace FinkFramework.Runtime.Audio
             if (settings == null)
                 throw new InvalidOperationException(DisabledMessage);
             ownsBuiltInMixer = settings.UsesBuiltInMixer;
+            if (ownsBuiltInMixer)
+                ResManager.TryGetInstance()?.SetPinned<AudioMixer>(AudioSettingsRuntimeLoader.BuiltInMixerPath, true);
             musicGroup = settings.MusicGroup;
             sfxGroup = settings.SoundGroup;
             audioEnabled = true;
@@ -505,8 +559,7 @@ namespace FinkFramework.Runtime.Audio
                 Object.Destroy(musicPlayer.gameObject);
                 musicPlayer = null;
             }
-            ReleaseLoadedClip(musicPath);
-            musicPath = null;
+            ReleaseMusicClip();
             foreach (var source in new List<AudioSource>(soundRequests.Keys)) StopSoundInternal(source);
             cleanupBuffer.Clear();
             if (soundPlayers) Object.Destroy(soundPlayers);
@@ -515,6 +568,7 @@ namespace FinkFramework.Runtime.Audio
             if (ownsBuiltInMixer)
             {
                 ownsBuiltInMixer = false;
+                ResManager.TryGetInstance()?.SetPinned<AudioMixer>(AudioSettingsRuntimeLoader.BuiltInMixerPath, false);
                 ResManager.TryGetInstance()?.UnloadAsset<AudioMixer>(AudioSettingsRuntimeLoader.BuiltInMixerPath, true);
             }
         }
@@ -538,10 +592,18 @@ namespace FinkFramework.Runtime.Audio
         }
 
         // 每次成功 Load 获得一份引用；转交播放器后由停止/回收释放，失效请求由 finally 释放。
-        private static void ReleaseLoadedClip(string path)
+        // 若期间已执行 ClearDic（ClearGeneration 变化），跳过卸载以避免误减新场景同名资源引用。
+        private static void ReleaseLoadedClip(string path, int loadGen = -1)
         {
-            if (!string.IsNullOrWhiteSpace(path))
-                ResManager.TryGetInstance()?.UnloadAsset<AudioClip>(path, true);
+            if (string.IsNullOrWhiteSpace(path))
+                return;
+
+            ResManager resManager = ResManager.TryGetInstance();
+            if (resManager == null)
+                return;
+            if (loadGen >= 0 && resManager.ClearGeneration != loadGen)
+                return;
+            resManager.UnloadAsset<AudioClip>(path, true);
         }
 
         #endregion

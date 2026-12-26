@@ -73,21 +73,34 @@ namespace FinkFramework.Editor.Modules.Localization
             string key)
         {
             var references = new List<string>();
-            if (settings == null || string.IsNullOrWhiteSpace(key))
+            if (settings == null || string.IsNullOrWhiteSpace(key) || EditorApplication.isPlaying)
                 return references;
 
-            var allKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { key.Trim() };
-            var result = new ProjectReferenceScanResult();
-            var issues = new List<Issue>();
-            ScanProjectReferences(
-                allKeys,
-                LoadValidAssetKeys(),
-                result,
-                issues,
-                false);
+            string trimmedKey = key.Trim();
+            // 避免触发全工程 OpenScene/RestoreSceneManagerSetup 扫描；仅对文本资产与脚本做轻量匹配。
+            string[] scriptGuids = AssetDatabase.FindAssets("t:Script", new[] { "Assets" });
+            foreach (string guid in scriptGuids)
+            {
+                string path = AssetDatabase.GUIDToAssetPath(guid);
+                if (string.IsNullOrEmpty(path) || path.StartsWith("Assets/FinkFramework/", StringComparison.Ordinal) || !File.Exists(path))
+                    continue;
 
-            if (result.BindingLocations.TryGetValue(key.Trim(), out List<string> locations))
-                references.AddRange(locations);
+                string content = File.ReadAllText(path);
+                if (content.IndexOf(trimmedKey, StringComparison.OrdinalIgnoreCase) >= 0)
+                    references.Add(path);
+            }
+
+            string[] prefabGuids = AssetDatabase.FindAssets("t:Prefab", new[] { "Assets" });
+            foreach (string guid in prefabGuids)
+            {
+                string path = AssetDatabase.GUIDToAssetPath(guid);
+                if (string.IsNullOrEmpty(path) || path.StartsWith("Assets/FinkFramework/", StringComparison.Ordinal) || !File.Exists(path))
+                    continue;
+
+                string content = File.ReadAllText(path);
+                if (content.IndexOf(trimmedKey, StringComparison.OrdinalIgnoreCase) >= 0)
+                    references.Add(path);
+            }
 
             return references;
         }
@@ -724,10 +737,17 @@ namespace FinkFramework.Editor.Modules.Localization
             if (entry?.LocaleValues == null)
                 return null;
 
+            string normalizedTarget = LocaleInfo.TryNormalize(localeCode, out string normTarget)
+                ? normTarget
+                : localeCode;
             foreach (LocalizationAssetLocaleValue value in entry.LocaleValues)
             {
-                if (value != null
-                    && string.Equals(value.LocaleCode, localeCode, StringComparison.OrdinalIgnoreCase))
+                if (value == null)
+                    continue;
+                string normalizedValue = LocaleInfo.TryNormalize(value.LocaleCode, out string normVal)
+                    ? normVal
+                    : value.LocaleCode;
+                if (string.Equals(normalizedValue, normalizedTarget, StringComparison.OrdinalIgnoreCase))
                     return value.Asset;
             }
 
@@ -1016,7 +1036,7 @@ namespace FinkFramework.Editor.Modules.Localization
 
                     try
                     {
-                        JObject document = JObject.Parse(
+                        JToken document = JToken.Parse(
                             ReadUtf8Text(file).TrimStart('\uFEFF'),
                             new JsonLoadSettings
                             {
@@ -1154,18 +1174,32 @@ namespace FinkFramework.Editor.Modules.Localization
             }
 
             result.UsedKeys.Add(key);
-            if (!result.BindingLocations.TryGetValue(key, out List<string> locations))
-            {
-                locations = new List<string>();
-                result.BindingLocations.Add(key, locations);
-            }
-
-            locations.Add(location);
         }
 
         private static string UnescapeCSharpString(string value)
         {
-            return Regex.Unescape(value ?? string.Empty);
+            if (string.IsNullOrEmpty(value))
+                return string.Empty;
+
+            // 先转换 Regex.Unescape 不支持的 C# \Uxxxxxxxx 转义，再走标准转义。
+            string preprocessed = Regex.Replace(
+                value,
+                @"\\U([0-9A-Fa-f]{8})",
+                m =>
+                {
+                    int codePoint = Convert.ToInt32(m.Groups[1].Value, 16);
+                    return codePoint is >= 0 and <= 0x10FFFF
+                        ? char.ConvertFromUtf32(codePoint)
+                        : m.Value;
+                });
+            try
+            {
+                return Regex.Unescape(preprocessed);
+            }
+            catch (ArgumentException)
+            {
+                return preprocessed;
+            }
         }
 
         private static int GetLineNumber(string source, int index)
@@ -1249,6 +1283,7 @@ namespace FinkFramework.Editor.Modules.Localization
                     if (i >= index)
                         return true;
 
+                    // while 停在 '\n'，由外层 for 的 i++ 正常推进到下一行首字符（不跳过第 0 列）。
                     continue;
                 }
 
@@ -1407,9 +1442,8 @@ namespace FinkFramework.Editor.Modules.Localization
         /// </summary>
         private static bool HasLocalizationBindingComponent(GameObject gameObject)
         {
-            return gameObject != null
-                && (gameObject.GetComponent<FinkLocalizedText>() != null
-                    || gameObject.GetComponent<FinkLocalizedAsset>() != null);
+            // 仅把 FinkLocalizedText 视为文本本地化绑定，避免挂载字体/图片组件掩盖静态未本地化文本。
+            return gameObject != null && gameObject.GetComponent<FinkLocalizedText>() != null;
         }
 
         private static void AddStaticTextIssue(

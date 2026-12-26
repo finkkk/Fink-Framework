@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Linq;
 using FinkFramework.Runtime.Environments;
 using FinkFramework.Runtime.Event;
-using FinkFramework.Runtime.LegacyInput;
 using FinkFramework.Runtime.Mono;
 using FinkFramework.Runtime.Singleton;
 using FinkFramework.Runtime.Utils;
@@ -24,6 +23,9 @@ namespace FinkFramework.Runtime.Input.LegacyInput
 
         private readonly Dictionary<Enum, LegacyInputBinding> bindings = new();
         private readonly Dictionary<Enum, LegacyInputBinding> defaultBindings = new();
+        private readonly List<KeyValuePair<Enum, LegacyInputBinding>> bindingSnapshot = new();
+        private bool bindingSnapshotDirty = true;
+        private bool isDispatchingBindings;
 
         private bool inputCheckEnabled;
         private bool updateRegistered;
@@ -141,6 +143,7 @@ namespace FinkFramework.Runtime.Input.LegacyInput
             if (!bindings.Remove(action))
                 return LegacyInputBindingResult.BindingNotFound;
 
+            bindingSnapshotDirty = true;
             return LegacyInputBindingResult.Success;
         }
 
@@ -159,6 +162,7 @@ namespace FinkFramework.Runtime.Input.LegacyInput
                 return LegacyInputBindingResult.Conflict;
 
             bindings[action] = binding;
+            bindingSnapshotDirty = true;
             return LegacyInputBindingResult.Success;
         }
 
@@ -181,6 +185,8 @@ namespace FinkFramework.Runtime.Input.LegacyInput
             foreach ((Enum action, LegacyInputBinding binding) in defaultBindings)
                 bindings[action] = binding;
 
+            if (defaultBindings.Count > 0)
+                bindingSnapshotDirty = true;
             return LegacyInputBindingResult.Success;
         }
 
@@ -304,7 +310,7 @@ namespace FinkFramework.Runtime.Input.LegacyInput
 
             WarnPlayerPrefsPersistenceFallback();
 
-            int loadedCount = 0;
+            var overrides = new List<(Enum action, LegacyInputBinding binding)>();
             foreach (Enum action in defaultBindings.Keys.ToArray())
             {
                 string key = GetPersistenceKey(action);
@@ -327,10 +333,30 @@ namespace FinkFramework.Runtime.Input.LegacyInput
                         PlayerPrefs.GetInt(key + ".mouse", -1),
                         trigger);
 
-                if (SetBinding(action, binding, allowConflict) == LegacyInputBindingResult.Success)
-                    loadedCount++;
+                if (binding.IsValid)
+                    overrides.Add((action, binding));
             }
 
+            if (overrides.Count == 0)
+                return 0;
+
+            // 先合并到候选表中再做冲突校验，避免 A<->B 互换键位因加载顺序失败。
+            var candidate = new Dictionary<Enum, LegacyInputBinding>(bindings);
+            foreach ((Enum action, LegacyInputBinding binding) in overrides)
+                candidate[action] = binding;
+
+            int loadedCount = 0;
+            foreach ((Enum action, LegacyInputBinding binding) in overrides)
+            {
+                if (!allowConflict && HasConflict(action, binding, candidate))
+                    continue;
+
+                bindings[action] = binding;
+                loadedCount++;
+            }
+
+            if (loadedCount > 0)
+                bindingSnapshotDirty = true;
             return loadedCount;
         }
 
@@ -364,7 +390,8 @@ namespace FinkFramework.Runtime.Input.LegacyInput
                 return LegacyInputBindingResult.Conflict;
 
             defaultBindings.Add(action, binding);
-            bindings.TryAdd(action, binding);
+            if (bindings.TryAdd(action, binding))
+                bindingSnapshotDirty = true;
             return LegacyInputBindingResult.Success;
         }
 
@@ -416,6 +443,7 @@ namespace FinkFramework.Runtime.Input.LegacyInput
                 return LegacyInputBindingResult.Conflict;
 
             bindings[action] = binding;
+            bindingSnapshotDirty = true;
             return LegacyInputBindingResult.Success;
         }
 
@@ -434,13 +462,33 @@ namespace FinkFramework.Runtime.Input.LegacyInput
                 return;
             }
 
-            if (!inputCheckEnabled)
+            if (!inputCheckEnabled || isDispatchingBindings)
                 return;
 
-            foreach ((Enum action, LegacyInputBinding binding) in bindings.ToArray())
+            if (bindingSnapshotDirty)
             {
-                if (binding.MatchesCurrentInput())
-                    EventManager.Instance.EventTrigger(action);
+                bindingSnapshot.Clear();
+                bindingSnapshot.AddRange(bindings);
+                bindingSnapshotDirty = false;
+            }
+
+            isDispatchingBindings = true;
+            try
+            {
+                for (int i = 0; i < bindingSnapshot.Count; i++)
+                {
+                    if (!IsActive || IsRebinding || !inputCheckEnabled)
+                        break;
+                    var pair = bindingSnapshot[i];
+                    if (!bindings.TryGetValue(pair.Key, out LegacyInputBinding liveBinding) || liveBinding != pair.Value)
+                        continue;
+                    if (pair.Value.MatchesCurrentInput())
+                        EventManager.Instance.EventTrigger(pair.Key);
+                }
+            }
+            finally
+            {
+                isDispatchingBindings = false;
             }
         }
 
@@ -464,7 +512,9 @@ namespace FinkFramework.Runtime.Input.LegacyInput
 
             LegacyInputTrigger trigger = bindings.TryGetValue(rebindingAction, out LegacyInputBinding current)
                 ? current.Trigger
-                : LegacyInputTrigger.Down;
+                : defaultBindings.TryGetValue(rebindingAction, out LegacyInputBinding def)
+                    ? def.Trigger
+                    : LegacyInputTrigger.Down;
             if (!TryCaptureBinding(trigger, out LegacyInputBinding capturedBinding))
                 return;
 

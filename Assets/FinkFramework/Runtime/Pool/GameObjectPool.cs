@@ -25,8 +25,11 @@ namespace FinkFramework.Runtime.Pool
     {
         // 对象池中的对象合集(栈)  记录的是没有使用的对象
         public readonly Stack<GameObject> pool = new();
-        // 正在使用中的对象合集
-        private readonly List<GameObject> usedList = new();
+        // 与 pool 同步的集合，用于 O(1) 重复回收与归属查询。
+        private readonly HashSet<GameObject> pooledSet = new();
+        // 正在使用中的对象合集（按加入顺序维护 LRU）
+        private readonly LinkedList<GameObject> usedList = new();
+        private readonly Dictionary<GameObject, LinkedListNode<GameObject>> usedNodes = new();
         // 该对象池的根物体 用于布局管理的对象
         private readonly GameObject rootObj;
         // 对象池数量上限 即场景上最多允许同时出现的对象的个数
@@ -34,7 +37,7 @@ namespace FinkFramework.Runtime.Pool
         // 获取对象池容器中的缓存对象个数
         public int Count => pool.Count;
         // 获取正在使用中的对象个数
-        public int UsedCount => usedList.Count;
+        public int UsedCount => usedNodes.Count;
         // 对象池持有的一份预制体资源引用，供 PoolManager 在池销毁时释放。
         public readonly string PrefabPath;
         public readonly GameObject Prefab;
@@ -90,7 +93,12 @@ namespace FinkFramework.Runtime.Pool
         public void DestroyAll()
         {
             while (pool.Count > 0)
-                Object.Destroy(pool.Pop());
+            {
+                GameObject pooled = pool.Pop();
+                if (pooled)
+                    Object.Destroy(pooled);
+            }
+            pooledSet.Clear();
 
             foreach (GameObject obj in usedList)
             {
@@ -99,6 +107,7 @@ namespace FinkFramework.Runtime.Pool
             }
 
             usedList.Clear();
+            usedNodes.Clear();
             if (rootObj)
                 Object.Destroy(rootObj);
         }
@@ -112,7 +121,11 @@ namespace FinkFramework.Runtime.Pool
             GameObject obj = null;
             // 忽略业务代码误删后残留在缓存栈中的对象。
             while (pool.Count > 0 && !obj)
-                obj = pool.Pop();
+            {
+                GameObject candidate = pool.Pop();
+                pooledSet.Remove(candidate);
+                obj = candidate;
+            }
 
             if (obj)
             {
@@ -120,17 +133,21 @@ namespace FinkFramework.Runtime.Pool
                 AddUsedList(obj);
             }
             // 若池中无缓存对象，则复用最早进入使用列表的有效对象。
-            while (!obj && usedList.Count > 0)
+            while (!obj && usedList.First != null)
             {
-                if (!usedList[0])
+                LinkedListNode<GameObject> firstNode = usedList.First;
+                GameObject candidate = firstNode.Value;
+                if (!candidate)
                 {
-                    RemoveUsedList(0);
+                    usedList.RemoveFirst();
+                    if (!ReferenceEquals(candidate, null))
+                        usedNodes.Remove(candidate);
                     continue;
                 }
 
-                obj = usedList[0];
-                RemoveUsedList(0);
-                AddUsedList(obj);
+                usedList.RemoveFirst();
+                usedList.AddLast(firstNode);
+                obj = candidate;
             }
 
             if (!obj)
@@ -162,13 +179,13 @@ namespace FinkFramework.Runtime.Pool
                 return;
             }
 
-            if (pool.Contains(obj))
+            if (pooledSet.Contains(obj))
             {
                 LogUtil.Warn($"对象 {obj.name} 已经在对象池中，忽略重复回收。");
                 return;
             }
 
-            if (!usedList.Contains(obj))
+            if (!usedNodes.ContainsKey(obj))
             {
                 LogUtil.Warn($"对象 {obj.name} 不属于当前对象池，忽略回收。");
                 return;
@@ -184,6 +201,7 @@ namespace FinkFramework.Runtime.Pool
             }
             // 存入对象到对象池内
             pool.Push(obj);
+            pooledSet.Add(obj);
             // 这个对象已不再使用 被返回至缓存池 因此应该从使用中对象池中删除
             RemoveUsedList(obj);
         }
@@ -194,14 +212,16 @@ namespace FinkFramework.Runtime.Pool
         /// <param name="gameObject">使用中的对象</param>
         public void AddUsedList(GameObject gameObject)
         {
-            if (gameObject && !usedList.Contains(gameObject))
-                usedList.Add(gameObject);
+            if (gameObject && !usedNodes.ContainsKey(gameObject))
+            {
+                usedNodes[gameObject] = usedList.AddLast(gameObject);
+            }
         }
 
         /// <summary>判断实例是否由当前池持有，供管理器处理改名和重复回收。</summary>
         public bool Contains(GameObject gameObject)
         {
-            return gameObject && (usedList.Contains(gameObject) || pool.Contains(gameObject));
+            return gameObject && (usedNodes.ContainsKey(gameObject) || pooledSet.Contains(gameObject));
         }
         
         /// <summary>
@@ -210,7 +230,19 @@ namespace FinkFramework.Runtime.Pool
         /// <param name="index">需要删除的对象的索引</param>
         public void RemoveUsedList(int index)
         {
-            usedList.RemoveAt(index);
+            if (index < 0 || index >= usedList.Count)
+                return;
+
+            LinkedListNode<GameObject> node = usedList.First;
+            for (int i = 0; i < index && node != null; i++)
+                node = node.Next;
+
+            if (node != null)
+            {
+                usedList.Remove(node);
+                if (!ReferenceEquals(node.Value, null))
+                    usedNodes.Remove(node.Value);
+            }
         }
         
         /// <summary>
@@ -219,7 +251,8 @@ namespace FinkFramework.Runtime.Pool
         /// <param name="obj">不再使用的对象</param>
         public void RemoveUsedList(GameObject obj)
         {
-            usedList.Remove(obj);
+            if (obj != null && usedNodes.Remove(obj, out LinkedListNode<GameObject> node))
+                usedList.Remove(node);
         }
     }
 }

@@ -112,6 +112,8 @@ namespace FinkFramework.Runtime.Data.JsonConverter{
 		/// </summary>
 		// ReSharper disable once StaticMemberInGenericType
 		private static Dictionary<string, MemberInfo> _properties;
+		// ReSharper disable once StaticMemberInGenericType
+		private static readonly object _propertiesLock = new();
 
 		#endregion
 
@@ -125,37 +127,47 @@ namespace FinkFramework.Runtime.Data.JsonConverter{
 			if (_properties != null)
 				return _properties;
 
-			var names = GetPropertyNames();
-
-			if (names == null || !names.Any())
+			lock (_propertiesLock)
 			{
-				LogUtil.Error("JsonConverter", $"类型 {typeof(T).Name} 的 GetPropertyNames() 返回为空，无法初始化序列化字段映射！");
-				_properties = new Dictionary<string, MemberInfo>();
+				if (_properties != null)
+					return _properties;
+
+				var names = GetPropertyNames();
+
+				if (names == null || !names.Any())
+				{
+					LogUtil.Error("JsonConverter", $"类型 {typeof(T).Name} 的 GetPropertyNames() 返回为空，无法初始化序列化字段映射！");
+					_properties = new Dictionary<string, MemberInfo>();
+					return _properties;
+				}
+
+				foreach (var name in names)
+				{
+					if (string.IsNullOrEmpty(name))
+					{
+						LogUtil.Warn("JsonConverter", $"类型 {typeof(T).Name} 的 GetPropertyNames() 包含空字符串字段名，将被忽略。");
+					}
+				}
+
+				try
+				{
+					var map = new Dictionary<string, MemberInfo>();
+					foreach (var name in names.Where(n => !string.IsNullOrEmpty(n)).Distinct())
+					{
+						MemberInfo member = GetMember(name);
+						if (member != null)
+							map[name] = member;
+					}
+					_properties = map;
+				}
+				catch (Exception ex)
+				{
+					LogUtil.Error("JsonConverter", $"类型 {typeof(T).Name} 初始化字段映射失败：{ex.Message}");
+					_properties = new Dictionary<string, MemberInfo>();
+				}
+
 				return _properties;
 			}
-
-			foreach (var name in names)
-			{
-				if (string.IsNullOrEmpty(name))
-				{
-					LogUtil.Warn("JsonConverter", $"类型 {typeof(T).Name} 的 GetPropertyNames() 包含空字符串字段名，将被忽略。");
-				}
-			}
-
-			try
-			{
-				_properties = names
-					.Where(n => !string.IsNullOrEmpty(n))
-					.Distinct()
-					.ToDictionary(n => n, GetMember);
-			}
-			catch (Exception ex)
-			{
-				LogUtil.Error("JsonConverter", $"类型 {typeof(T).Name} 初始化字段映射失败：{ex.Message}");
-				_properties = new Dictionary<string, MemberInfo>();
-			}
-
-			return _properties;
 		}
 
 		/// <summary>
@@ -192,13 +204,16 @@ namespace FinkFramework.Runtime.Data.JsonConverter{
 			JsonSerializer serializer
 		){
 
-			if(JsonToken.Null == reader.TokenType) return null;
+			if (JsonToken.Null == reader.TokenType)
+				return typeof(T).IsValueType ? CreateInstance() : null;
 
 			var _object = JObject.Load(reader);
 			var _result = CreateInstance() as object;
 
 			foreach(var _pair in GetProperties()){
-				var _value = _object[_pair.Key]?.ToObject(GetValueType(_pair.Value), serializer);
+				if (!_object.TryGetValue(_pair.Key, StringComparison.Ordinal, out JToken token))
+					continue;
+				var _value = token.ToObject(GetValueType(_pair.Value), serializer);
 				SetValue(_pair.Value, _result, _value);
 			}
 
@@ -213,11 +228,19 @@ namespace FinkFramework.Runtime.Data.JsonConverter{
 		/// </summary>
 		public override void WriteJson(JsonWriter writer, object value, JsonSerializer serializer){
 
+			if (value == null)
+			{
+				writer.WriteNull();
+				return;
+			}
+
 			var _object = new JObject();
 
 			foreach(var _pair in GetProperties()){
 				var _value = GetValue(_pair.Value, value);
-				_object[_pair.Key] = JToken.FromObject(_value, serializer);
+				_object[_pair.Key] = _value == null
+					? JValue.CreateNull()
+					: JToken.FromObject(_value, serializer);
 			}
 
 			_object.WriteTo(writer);

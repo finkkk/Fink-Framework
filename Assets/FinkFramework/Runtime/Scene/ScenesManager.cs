@@ -129,6 +129,7 @@ namespace FinkFramework.Runtime.Scene
             try
             {
                 await operation.ToUniTask(cancellationToken: cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
             }
             catch (OperationCanceledException)
             {
@@ -138,7 +139,6 @@ namespace FinkFramework.Runtime.Scene
                 throw;
             }
 
-            cancellationToken.ThrowIfCancellationRequested();
             UnityScene loadedScene = FindNewlyLoadedScene(sceneName, loadedBefore);
             if (!loadedScene.IsValid() || !loadedScene.isLoaded)
                 throw new InvalidOperationException($"叠加场景加载完成，但找不到场景实例：{sceneName}");
@@ -205,7 +205,10 @@ namespace FinkFramework.Runtime.Scene
             return scenes.ToArray();
         }
 
-        private static UnityScene FindNewlyLoadedScene(string sceneName, UnityScene[] loadedBefore)
+        private static UnityScene FindNewlyLoadedScene(
+            string sceneName,
+            UnityScene[] loadedBefore,
+            bool allowExistingFallback = true)
         {
             for (int index = 0; index < SceneManager.sceneCount; index++)
             {
@@ -218,6 +221,9 @@ namespace FinkFramework.Runtime.Scene
 
                 return scene;
             }
+
+            if (!allowExistingFallback)
+                return default;
 
             // 正常情况下上面的“新实例”匹配足够精确；这个回退兼容场景加载器在
             // Unity 内部复用场景实例的情况，同时仍然返回 Unity 的 Scene 而非场景名。
@@ -252,7 +258,7 @@ namespace FinkFramework.Runtime.Scene
             void UnloadLoadedScene(AsyncOperation completedOperation)
             {
                 completedOperation.completed -= UnloadLoadedScene;
-                UnityScene scene = FindNewlyLoadedScene(sceneName, loadedBefore);
+                UnityScene scene = FindNewlyLoadedScene(sceneName, loadedBefore, allowExistingFallback: false);
                 if (scene.IsValid() && scene.isLoaded)
                     SceneManager.UnloadSceneAsync(scene);
             }

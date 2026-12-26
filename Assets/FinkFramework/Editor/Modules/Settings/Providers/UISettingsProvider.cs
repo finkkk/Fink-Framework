@@ -17,6 +17,12 @@ namespace FinkFramework.Editor.Modules.Settings.Providers
         private string scriptOutputPathDraft;
         private string prefabOutputPathDraft;
         private bool prefabDraftUsesResources;
+        private bool validationCacheInitialized;
+        private Runtime.UI.UIPanelLoadSource cachedLoadSource;
+        private Runtime.Environments.EnvironmentState.ResourceBackendType cachedBackend;
+        private string cachedAddressablesGroup;
+        private string cachedAssetBundleName;
+        private string cachedValidationError;
 
         public UISettingsProvider(string path, SettingsScope scope)
             : base(path, scope) { }
@@ -342,16 +348,44 @@ namespace FinkFramework.Editor.Modules.Settings.Providers
                     break;
             }
 
+            string validationError = GetCachedValidationError();
+            if (!string.IsNullOrEmpty(validationError))
+                EditorGUILayout.HelpBox(validationError, MessageType.Error);
+
+            GUILayout.EndVertical();
+        }
+
+        private string GetCachedValidationError()
+        {
+            var loadSource = asset.UIPanelLoadSource;
+            var backend = resourceSettings.ResourceBackend;
+            string group = asset.UIPanelAddressablesGroup;
+            string bundle = asset.UIPanelAssetBundleName;
+            if (validationCacheInitialized
+                && cachedLoadSource == loadSource
+                && cachedBackend == backend
+                && string.Equals(cachedAddressablesGroup, group, System.StringComparison.Ordinal)
+                && string.Equals(cachedAssetBundleName, bundle, System.StringComparison.Ordinal))
+            {
+                return cachedValidationError;
+            }
+
+            validationCacheInitialized = true;
+            cachedLoadSource = loadSource;
+            cachedBackend = backend;
+            cachedAddressablesGroup = group;
+            cachedAssetBundleName = bundle;
             try
             {
                 UIPanelBuildRegistration.Capture(asset, resourceSettings).Validate("", "");
+                cachedValidationError = string.Empty;
             }
             catch (System.Exception exception)
             {
-                EditorGUILayout.HelpBox(exception.Message, MessageType.Error);
+                cachedValidationError = exception.Message;
             }
 
-            GUILayout.EndVertical();
+            return cachedValidationError;
         }
 
         private static void DrawCustomPanelLoadingHelp()

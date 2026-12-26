@@ -16,6 +16,9 @@ namespace FinkFramework.Runtime.ResLoad.Base
         /// <summary>当前由框架持有的引用数量。</summary>
         public int refCount;
 
+        /// <summary>是否常驻锁定（为 true 时 ClearDic(includePinned: false) 会保留该资源与引用计数）。</summary>
+        public bool pinned;
+
         /// <summary>引用归零后是否允许移除缓存并释放底层资源。</summary>
         public bool isDel;
 

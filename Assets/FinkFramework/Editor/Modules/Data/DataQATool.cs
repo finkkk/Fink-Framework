@@ -90,7 +90,7 @@ namespace FinkFramework.Editor.Modules.Data
 
             try
             {
-                using var stream = File.Open(excelPath, FileMode.Open, FileAccess.Read);
+                using var stream = File.Open(excelPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                 using var reader = ExcelReaderFactory.CreateReader(stream);
                 // 读取表格前三行数据信息
                 var header = ExcelReaderTool.ReadHeader(reader);
@@ -110,6 +110,9 @@ namespace FinkFramework.Editor.Modules.Data
                 // 尝试基于变量类型填入一个伪造数值去测试解析，验证类型结构是否可被支持
                 for (int i = 0; i < fieldNames.Length; i++)
                 {
+                    if (skipColumn[i])
+                        continue;
+
                     string name = fieldNames[i];
                     string typeName = fieldTypes[i];
                     
@@ -236,9 +239,11 @@ namespace FinkFramework.Editor.Modules.Data
             {
                 case "string": return "";
                 case "int":
+                case "uint":
                 case "float":
                 case "double":
                 case "long":
+                case "ulong":
                     return "0";
                 case "bool": return "false";
                 case "char": return "a";

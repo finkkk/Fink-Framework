@@ -30,12 +30,14 @@ namespace FinkFramework.Runtime.UI.Transitions
 
         private CanvasGroup canvasGroup;
         private Vector3 shownScale;
+        private bool shownScaleCached;
         private bool visualStateInitialized;
 
         private void Awake()
         {
             canvasGroup = GetComponent<CanvasGroup>();
             shownScale = transform.localScale;
+            shownScaleCached = true;
         }
 
         public void CompleteEnter()
@@ -131,8 +133,11 @@ namespace FinkFramework.Runtime.UI.Transitions
         {
             if (!canvasGroup)
                 canvasGroup = GetComponent<CanvasGroup>();
-            if (shownScale == default)
+            if (!shownScaleCached)
+            {
                 shownScale = transform.localScale;
+                shownScaleCached = true;
+            }
         }
     }
 }

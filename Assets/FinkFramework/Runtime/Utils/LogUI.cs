@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using FinkFramework.Runtime.Environments;
 using UnityEngine;
 // ReSharper disable ForCanBeConvertedToForeach
 
@@ -10,7 +11,7 @@ namespace FinkFramework.Runtime.Utils
     /// </summary>
     public class LogUI
     {
-        public static readonly bool Enabled = true;
+        public static bool Enabled = EnvironmentState.DebugMode;
         private const int MaxLogCount = 20;
         
         /// <summary>
@@ -33,9 +34,21 @@ namespace FinkFramework.Runtime.Utils
         private static LogUIRunner runner;
         private static bool isQuitting;
         
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetRuntimeState()
+        {
+            isQuitting = false;
+            runner = null;
+            style = null;
+            lock (logsLock)
+            {
+                logs.Clear();
+            }
+        }
+
         private static void EnsureInit()
         {
-            if (isQuitting) return;
+            if (isQuitting || !Application.isPlaying) return;
             if (runner) return;
 
             var go = new GameObject("[LogUIRunner]");
@@ -67,7 +80,7 @@ namespace FinkFramework.Runtime.Utils
                 {
                     content = new GUIContent(text),
                     color = color,
-                    startTime = Time.time,
+                    startTime = Time.unscaledTime,
                     duration = Mathf.Max(0.1f, duration)
                 });
             }
@@ -138,7 +151,7 @@ namespace FinkFramework.Runtime.Utils
         {
             if (!Enabled) return;
 
-            float now = Time.time;
+            float now = Time.unscaledTime;
             
             // 只在锁内：清理过期 + 拷贝快照
             List<LogItem> snapshot;

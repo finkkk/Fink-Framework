@@ -12,13 +12,15 @@ namespace FinkFramework.Runtime.Localization
     /// </summary>
     public static class LocalizationFormatter
     {
-        private static readonly Regex namedPlaceholderPattern = new Regex(
-            // 排除 {{ 和 }}，让转义大括号保持为字面量，不被当成本地化占位符。
-            @"(?<!\{)\{(?<name>[A-Za-z_][A-Za-z0-9_.-]*)(?<format>:[^{}]+)?\}(?!\})",
+        private static readonly Regex placeholderBodyPattern = new Regex(
+            @"^(?<name>[A-Za-z_][A-Za-z0-9_.-]*)(?<format>:[^{}]+)?$",
             RegexOptions.Compiled);
-        private static readonly Regex positionalPlaceholderPattern = new Regex(
-            @"(?<!\{)\{(?<index>[0-9]+)(?<format>:[^{}]+)?\}(?!\})",
+        private static readonly Regex positionalBodyPattern = new Regex(
+            @"^(?<index>[0-9]+)(?<format>:[^{}]+)?$",
             RegexOptions.Compiled);
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, PropertyInfo[]> AnonymousPropertyCache = new();
+        private static string cachedCultureLocale;
+        private static CultureInfo cachedCulture;
 
         /// <summary>
         /// 使用位置参数、单个命名值或单个匿名对象格式化文本。
@@ -67,7 +69,7 @@ namespace FinkFramework.Runtime.Localization
 
             try
             {
-                value = string.Format(CultureInfo.CurrentCulture, template, arguments);
+                value = string.Format(ResolveFormatCulture(), template, arguments);
                 return true;
             }
             catch (FormatException exception)
@@ -78,7 +80,7 @@ namespace FinkFramework.Runtime.Localization
         }
 
         /// <summary>
-        /// 处理“一个直接传入值对应一个命名占位符”的便捷格式化形式。
+        /// 处理“一个直接传入值对应一个命名占位符（可重复出现）”的便捷格式化形式。
         /// </summary>
         private static bool TryFormatSingleNamedValue(
             string template,
@@ -94,12 +96,60 @@ namespace FinkFramework.Runtime.Localization
             if (string.IsNullOrEmpty(template))
                 return false;
 
-            MatchCollection namedMatches = namedPlaceholderPattern.Matches(template);
-            if (namedMatches.Count == 0)
+            string singleName = null;
+            bool hasPositional = false;
+            int distinctCount = 0;
+
+            for (int i = 0; i < template.Length; i++)
+            {
+                char ch = template[i];
+                if (ch == '{')
+                {
+                    if (i + 1 < template.Length && template[i + 1] == '{')
+                    {
+                        i++;
+                        continue;
+                    }
+
+                    int closeIndex = template.IndexOf('}', i + 1);
+                    if (closeIndex < 0)
+                        break;
+
+                    string body = template.Substring(i + 1, closeIndex - i - 1);
+                    i = closeIndex;
+
+                    if (positionalBodyPattern.IsMatch(body))
+                    {
+                        hasPositional = true;
+                        continue;
+                    }
+
+                    Match match = placeholderBodyPattern.Match(body);
+                    if (!match.Success)
+                        continue;
+
+                    string name = match.Groups["name"].Value;
+                    if (singleName == null)
+                    {
+                        singleName = name;
+                        distinctCount = 1;
+                    }
+                    else if (!string.Equals(singleName, name, StringComparison.Ordinal))
+                    {
+                        distinctCount++;
+                    }
+                }
+                else if (ch == '}' && i + 1 < template.Length && template[i + 1] == '}')
+                {
+                    i++;
+                }
+            }
+
+            if (distinctCount == 0)
                 return false;
 
             // 混用位置占位符和命名占位符时，不能猜测单个值应该绑定到谁。
-            if (positionalPlaceholderPattern.IsMatch(template))
+            if (hasPositional)
             {
                 handled = true;
                 error = "直接传值不能混用位置占位符和命名占位符，请使用 Tuple 或匿名对象。";
@@ -107,19 +157,15 @@ namespace FinkFramework.Runtime.Localization
             }
 
             handled = true;
-            if (namedMatches.Count != 1)
+            if (distinctCount != 1)
             {
                 error =
-                    $"直接传值只支持恰好一个命名占位符，当前检测到 {namedMatches.Count} 个；" +
+                    $"直接传值只支持恰好一个命名占位符，当前检测到 {distinctCount} 个不同名称；" +
                     "多个命名占位符请使用 Tuple 或匿名对象。";
                 return false;
             }
 
-            var namedValues = new Dictionary<string, object>(StringComparer.Ordinal)
-            {
-                [namedMatches[0].Groups["name"].Value] = argument
-            };
-            return TryFormatNamed(template, namedValues, out value, out error);
+            return TryFormatNamedCore(template, singleName, argument, null, out value, out error);
         }
 
         /// <summary>
@@ -164,6 +210,17 @@ namespace FinkFramework.Runtime.Localization
             out string value,
             out string error)
         {
+            return TryFormatNamedCore(template, null, null, values, out value, out error);
+        }
+
+        private static bool TryFormatNamedCore(
+            string template,
+            string singleName,
+            object singleValue,
+            IReadOnlyDictionary<string, object> values,
+            out string value,
+            out string error)
+        {
             value = template ?? string.Empty;
             error = null;
 
@@ -174,21 +231,77 @@ namespace FinkFramework.Runtime.Localization
             string formatError = null;
             try
             {
-                value = namedPlaceholderPattern.Replace(template, match =>
+                var sb = new System.Text.StringBuilder(template.Length);
+                for (int i = 0; i < template.Length; i++)
                 {
-                    string name = match.Groups["name"].Value;
-                    if (!values.TryGetValue(name, out object argument))
+                    char ch = template[i];
+                    if (ch == '{')
                     {
-                        success = false;
-                        formatError = $"缺少命名参数：{name}";
-                        return match.Value;
+                        if (i + 1 < template.Length && template[i + 1] == '{')
+                        {
+                            sb.Append('{');
+                            i++;
+                            continue;
+                        }
+
+                        int closeIndex = template.IndexOf('}', i + 1);
+                        if (closeIndex < 0)
+                        {
+                            sb.Append(template, i, template.Length - i);
+                            break;
+                        }
+
+                        string body = template.Substring(i + 1, closeIndex - i - 1);
+                        Match match = placeholderBodyPattern.Match(body);
+                        if (!match.Success)
+                        {
+                            sb.Append(template, i, closeIndex - i + 1);
+                            i = closeIndex;
+                            continue;
+                        }
+
+                        string name = match.Groups["name"].Value;
+                        object argument;
+                        bool found;
+                        if (values != null)
+                        {
+                            found = values.TryGetValue(name, out argument);
+                        }
+                        else
+                        {
+                            found = string.Equals(singleName, name, StringComparison.Ordinal);
+                            argument = found ? singleValue : null;
+                        }
+
+                        if (!found)
+                        {
+                            success = false;
+                            formatError = $"缺少命名参数：{name}";
+                            sb.Append(template, i, closeIndex - i + 1);
+                        }
+                        else
+                        {
+                            string format = match.Groups["format"].Success
+                                ? match.Groups["format"].Value.Substring(1)
+                                : null;
+                            sb.Append(FormatValue(argument, format));
+                        }
+
+                        i = closeIndex;
+                        continue;
                     }
 
-                    string format = match.Groups["format"].Success
-                        ? match.Groups["format"].Value.Substring(1)
-                        : null;
-                    return FormatValue(argument, format);
-                });
+                    if (ch == '}' && i + 1 < template.Length && template[i + 1] == '}')
+                    {
+                        sb.Append('}');
+                        i++;
+                        continue;
+                    }
+
+                    sb.Append(ch);
+                }
+
+                value = sb.ToString();
             }
             catch (Exception exception)
             {
@@ -202,7 +315,34 @@ namespace FinkFramework.Runtime.Localization
         }
 
         /// <summary>
-        /// 使用当前区域性将单个参数转换为文本。
+        /// 解析当前本地化语言对应的 CultureInfo（带缓存），失败时回退到系统当前区域性。
+        /// </summary>
+        private static CultureInfo ResolveFormatCulture()
+        {
+            string locale = LocalizationManager.CurrentLocale;
+            if (string.IsNullOrWhiteSpace(locale))
+                return CultureInfo.CurrentCulture;
+
+            if (string.Equals(cachedCultureLocale, locale, StringComparison.OrdinalIgnoreCase) && cachedCulture != null)
+                return cachedCulture;
+
+            CultureInfo resolved = CultureInfo.CurrentCulture;
+            try
+            {
+                resolved = CultureInfo.GetCultureInfo(locale.Replace('_', '-'));
+            }
+            catch (CultureNotFoundException)
+            {
+                // 无法映射到 .NET 区域性时回退系统区域性。
+            }
+
+            cachedCultureLocale = locale;
+            cachedCulture = resolved;
+            return resolved;
+        }
+
+        /// <summary>
+        /// 使用当前游戏语言区域性将单个参数转换为文本。
         /// </summary>
         private static string FormatValue(object value, string format)
         {
@@ -210,7 +350,7 @@ namespace FinkFramework.Runtime.Localization
                 return string.Empty;
 
             if (value is IFormattable formattable)
-                return formattable.ToString(format, CultureInfo.CurrentCulture);
+                return formattable.ToString(format, ResolveFormatCulture());
 
             return value.ToString();
         }
@@ -221,13 +361,21 @@ namespace FinkFramework.Runtime.Localization
         /// </summary>
         private static Dictionary<string, object> ReadObjectValues(object source)
         {
-            var values = new Dictionary<string, object>(StringComparer.Ordinal);
-            PropertyInfo[] properties = source.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public);
-            foreach (var property in properties)
+            Type type = source.GetType();
+            PropertyInfo[] properties = AnonymousPropertyCache.GetOrAdd(type, t =>
             {
-                if (property.CanRead && property.GetIndexParameters().Length == 0)
-                    values[property.Name] = property.GetValue(source, null);
-            }
+                var list = new List<PropertyInfo>();
+                foreach (PropertyInfo property in t.GetProperties(BindingFlags.Instance | BindingFlags.Public))
+                {
+                    if (property.CanRead && property.GetIndexParameters().Length == 0)
+                        list.Add(property);
+                }
+                return list.ToArray();
+            });
+
+            var values = new Dictionary<string, object>(properties.Length, StringComparer.Ordinal);
+            for (int i = 0; i < properties.Length; i++)
+                values[properties[i].Name] = properties[i].GetValue(source, null);
 
             return values;
         }

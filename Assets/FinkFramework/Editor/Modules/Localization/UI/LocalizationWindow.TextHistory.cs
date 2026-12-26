@@ -66,7 +66,7 @@ namespace FinkFramework.Editor.Modules.Localization.UI
             {
                 snapshotValues[localePair.Key] = new Dictionary<string, string>(
                     localePair.Value,
-                    StringComparer.Ordinal);
+                    StringComparer.OrdinalIgnoreCase);
             }
         
             return new EditorStateSnapshot(
@@ -84,7 +84,7 @@ namespace FinkFramework.Editor.Modules.Localization.UI
             {
                 valuesByLocale[localePair.Key] = new Dictionary<string, string>(
                     localePair.Value,
-                    StringComparer.Ordinal);
+                    StringComparer.OrdinalIgnoreCase);
             }
         
             hasPendingChanges = snapshot.HasUnsavedChanges;
@@ -105,7 +105,7 @@ namespace FinkFramework.Editor.Modules.Localization.UI
             if (string.Equals(oldKey, newKey, StringComparison.Ordinal))
                 return;
         
-            if (keys.Contains(newKey, StringComparer.Ordinal))
+            if (keys.Contains(newKey, StringComparer.OrdinalIgnoreCase))
             {
                 EditorUtility.DisplayDialog("重命名 Key", $"Key 已存在：{newKey}", "确定");
                 return;

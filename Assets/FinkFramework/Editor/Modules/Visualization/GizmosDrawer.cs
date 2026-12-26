@@ -23,6 +23,7 @@ namespace FinkFramework.Editor.Modules.Visualization
         
         // 绘制任务的委托列表
         private static readonly List<Action> gizmoDrawers = new();
+        private static MonoManager registeredMonoManager;
         
         // 绘制时机
         public enum GizmoDrawMode
@@ -37,13 +38,31 @@ namespace FinkFramework.Editor.Modules.Visualization
         
         static GizmosDrawer()
         {
-            // 开关关闭 → 不进入队列
-            if (!EnvironmentState.DebugMode) return;
-            // 初始化 默认开启所有形状绘制器
+            // 不在静态构造中访问 MonoManager.Instance，避免 Edit Mode 下触发 TypeInitializationException。
             ResetFeatures();
-            // 永远注册到 MonoManager 的两个事件
-            MonoManager.Instance.AddGizmosListener(OnDrawGizmosInternal);
-            MonoManager.Instance.AddGizmosSelectedListener(OnDrawGizmosSelectedInternal);
+        }
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetRuntimeState()
+        {
+            registeredMonoManager = null;
+            gizmoDrawers.Clear();
+        }
+
+        private static void EnsureListenersRegistered()
+        {
+            if (!Application.isPlaying)
+                return;
+
+            MonoManager current = MonoManager.Instance;
+            if (!current || ReferenceEquals(current, registeredMonoManager))
+                return;
+
+            // 关闭 Domain Reload 重新进入 Play Mode 时，丢弃上一轮残留的绘制闭包。
+            gizmoDrawers.Clear();
+            registeredMonoManager = current;
+            current.AddGizmosListener(OnDrawGizmosInternal);
+            current.AddGizmosSelectedListener(OnDrawGizmosSelectedInternal);
         }
         
         private static void OnDrawGizmosInternal()
@@ -60,8 +79,9 @@ namespace FinkFramework.Editor.Modules.Visualization
         
         public static void RequestDraw(Action drawer)
         {
-            // 开关关闭 → 不进入队列
-            if (!EnvironmentState.DebugMode || !EnableDrawer) return;
+            // 开关关闭或非运行态 → 不进入队列
+            if (!EnvironmentState.DebugMode || !EnableDrawer || !Application.isPlaying) return;
+            EnsureListenersRegistered();
             gizmoDrawers.Add(drawer);
         }
         
@@ -72,9 +92,15 @@ namespace FinkFramework.Editor.Modules.Visualization
             // 顶层检查：若无申请绘制需求 → 不遍历、不清空，完全无消耗
             if (gizmoDrawers.Count == 0) return;
             // 每帧遍历需要执行的绘制指令 全部执行一次后 清空指令
-            foreach (var drawer in gizmoDrawers)
-                drawer?.Invoke();
-            gizmoDrawers.Clear(); // 每帧清空，只保留“瞬时指令”
+            try
+            {
+                foreach (var drawer in gizmoDrawers)
+                    drawer?.Invoke();
+            }
+            finally
+            {
+                gizmoDrawers.Clear(); // 每帧清空，只保留“瞬时指令”
+            }
         }
         
         #region 管理常用形状绘制开关

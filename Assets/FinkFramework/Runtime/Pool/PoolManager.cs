@@ -20,7 +20,7 @@ namespace FinkFramework.Runtime.Pool
         // 按实例反查所属池，避免业务改名后 Despawn 依赖 obj.name 失败。
         private readonly Dictionary<GameObject, GameObjectPool> instancePools = new();
         // 用于存储 数据结构类、逻辑类等非继承Mono的类的对象池（即泛型对象池）的字典容器
-        private readonly Dictionary<string, BasePoolStorage> poolObjectDic = new();
+        private readonly Dictionary<(string nameSpace, System.Type type), BasePoolStorage> poolObjectDic = new();
         // 是否开启调试模式(开启后失活的对象会按照根物体进行布局管理 结构清晰 但频繁修改父子关系有性能损耗 发布时建议关闭)
         public static readonly bool debugMode = EnvironmentState.DebugMode;
         // 全局对象池根对象
@@ -51,10 +51,22 @@ namespace FinkFramework.Runtime.Pool
             {
                 // 一个对象池只持有一份预制体引用，后续实例化不再重复 Load。
                 GameObject prefab = ResManager.Instance.Load<GameObject>(poolKey);
-                obj = prefab ? Object.Instantiate(prefab) : null;
-                if (!prefab || !obj)
+                if (!prefab)
                 {
                     LogUtil.Error($"资源路径 {poolKey} 无法加载，请检查路径是否正确！");
+                    return null;
+                }
+                if (!prefab.TryGetComponent<PoolablePrefab>(out _))
+                {
+                    ResManager.Instance.UnloadAsset<GameObject>(poolKey, true);
+                    LogUtil.Error($"预制体 {poolKey} 缺失 PoolablePrefab 组件，禁止创建对象池！");
+                    return null;
+                }
+                obj = Object.Instantiate(prefab);
+                if (!obj)
+                {
+                    ResManager.Instance.UnloadAsset<GameObject>(poolKey, true);
+                    LogUtil.Error($"资源路径 {poolKey} 实例化失败！");
                     return null;
                 }
                 // 强制设置实例化对象名字为传入的对象池名字 方便返回对象池时直接使用对象名字查池（也避免实例化后unity自动添加的clone尾缀）
@@ -64,17 +76,23 @@ namespace FinkFramework.Runtime.Pool
                 poolDic.Add(poolKey, value);
                 instancePools[obj] = value;
             }
-            // 2.有该对象池 且该对象池中存在没有使用的对象 
-            else if (value.Count > 0)
+            // 2.有该对象池 且该对象池中存在没有使用的对象，或已达上限
+            else if (value.Count > 0 || !value.canCreate)
             {
                 // 需要从对象池中取出对象 其中是否为超限情况方法内部自有判断
                 obj = value.Get();
-            }
-            // 3.有该对象池 且记录的使用中的对象数量超过了最大数量上限
-            else if (!value.canCreate)
-            {
-                // 需要从对象池中取出对象 其中是否为超限情况方法内部自有判断
-                obj = value.Get();
+                // 若池内与使用中对象均已被外部销毁，Get 会清理死引用并返回 null；此时允许重新创建。
+                if (!obj && value.canCreate)
+                {
+                    obj = value.Create();
+                    if (!obj)
+                    {
+                        LogUtil.Error($"资源路径 {poolKey} 无法加载，请检查路径是否正确！");
+                        return null;
+                    }
+                    obj.name = poolKey;
+                    value.AddUsedList(obj);
+                }
             }
             // 4. 其他情况：有该对象池 但对象池内已没有缓存对象 但也未超出最大数量上限
             else
@@ -102,29 +120,14 @@ namespace FinkFramework.Runtime.Pool
         /// <returns>取到的对象</returns>
         public T Spawn<T>(string nameSpace = "") where T : class,IPoolable,new()
         {
-            // 池子的名字是根据类的类名来决定的
-            string poolName = nameSpace + "_" + typeof(T).Name;
-            // 1. 存在池子的时候
-            if (poolObjectDic.TryGetValue(poolName, out var value))
+            var poolKey = (nameSpace ?? string.Empty, typeof(T));
+            if (poolObjectDic.TryGetValue(poolKey, out var value)
+                && value is PoolStorage<T> pool
+                && pool.poolObjs.Count > 0)
             {
-                // 若池子不为空
-                if (value is PoolStorage<T> pool && pool.poolObjs.Count > 0)
-                {
-                    // 从队列中取出对象进行复用
-                    T obj = pool.poolObjs.Dequeue();
-                    return obj;
-                }
-                else // 若池子为空
-                {
-                    T obj = new T();
-                    return obj;
-                }
+                return pool.poolObjs.Dequeue();
             }
-            else// 2. 不存在池子的时候
-            {
-                T obj = new T();
-                return obj;
-            }
+            return new T();
         }
 
         /// <summary>
@@ -163,18 +166,16 @@ namespace FinkFramework.Runtime.Pool
             {
                 return;
             }
-            // 池子的名字是根据类的类名来决定的
-            string poolName = nameSpace + "_" + typeof(T).Name;
+            var poolKey = (nameSpace ?? string.Empty, typeof(T));
             PoolStorage<T> pool;
-            if (poolObjectDic.TryGetValue(poolName,out var value))// 1. 存在池子的时候
+            if (poolObjectDic.TryGetValue(poolKey, out var value))
             {
-                // 取出池子
                 pool = value as PoolStorage<T>;
             }
-            else// 2. 不存在池子的时候
+            else
             {
                 pool = new PoolStorage<T>();
-                poolObjectDic.Add(poolName,pool);
+                poolObjectDic.Add(poolKey, pool);
             }
             // 在放回池子之前 先重置对象的数据（这里的重置方法为继承的对象池接口提供的）
             obj.ResetInfo();

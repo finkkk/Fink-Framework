@@ -21,14 +21,16 @@ namespace FinkFramework.Editor.Modules.Settings.Providers
         {
             var result = new List<Entry>();
             if (!mixer) return result;
-            var master = new SerializedObject(mixer).FindProperty("m_MasterGroup")?.objectReferenceValue as AudioMixerGroup;
+            using var mixerSo = new SerializedObject(mixer);
+            var master = mixerSo.FindProperty("m_MasterGroup")?.objectReferenceValue as AudioMixerGroup;
             var visited = new HashSet<AudioMixerGroup>();
             void Add(AudioMixerGroup group, string parent, AudioMixerGroup parentGroup)
             {
                 if (!group || group.audioMixer != mixer || !visited.Add(group)) return;
                 string path = string.IsNullOrEmpty(parent) ? group.name : parent + "/" + group.name;
                 result.Add(new Entry { Group = group, Parent = parentGroup, Path = path });
-                var children = new SerializedObject(group).FindProperty("m_Children");
+                using var groupSo = new SerializedObject(group);
+                var children = groupSo.FindProperty("m_Children");
                 if (children == null || !children.isArray) return;
                 for (int i = 0; i < children.arraySize; i++)
                     Add(children.GetArrayElementAtIndex(i).objectReferenceValue as AudioMixerGroup, path, group);

@@ -73,16 +73,16 @@ namespace FinkFramework.Runtime.Settings.ScriptableObjects
             else if (string.Equals(raw, "Assets", System.StringComparison.OrdinalIgnoreCase))
                 raw = string.Empty;
 
+            if (System.IO.Path.IsPathRooted(raw) || raw.StartsWith("/", System.StringComparison.Ordinal))
+            {
+                error = "这里只能填写 Assets/ 后面的相对目录，不能填写绝对路径。";
+                return false;
+            }
+
             raw = raw.Trim('/');
             if (string.IsNullOrWhiteSpace(raw))
             {
                 error = "脚本根目录不能为空，请填写 Assets/ 后面的目录，例如 Scripts。";
-                return false;
-            }
-
-            if (System.IO.Path.IsPathRooted(raw) || raw.StartsWith("/", System.StringComparison.Ordinal))
-            {
-                error = "这里只能填写 Assets/ 后面的相对目录，不能填写绝对路径。";
                 return false;
             }
 

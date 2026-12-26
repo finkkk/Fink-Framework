@@ -10,8 +10,9 @@ namespace FinkFramework.Runtime.Utils
     /// </summary>
     public static class TextsUtil
     {
-        private static readonly StringBuilder resultStr = new StringBuilder("");
-        
+        private static readonly System.Text.RegularExpressions.Regex UnquotedJsonKeyRegex =
+            new(@"(""[^""\\]*(?:\\.[^""\\]*)*"")|([{,]\s*)([A-Za-z0-9_]+)(\s*:)", System.Text.RegularExpressions.RegexOptions.Compiled);
+
         #region 枚举
         /// <summary>
         /// 拆分字符类型
@@ -37,34 +38,19 @@ namespace FinkFramework.Runtime.Utils
         /// <returns></returns>
         public static string[] SplitStrToStrArr(string str, SplitType type = SplitType.Semicolon)
         {
-            if (str == "")
+            if (string.IsNullOrEmpty(str))
                 return Array.Empty<string>();
             string newStr = str;
             switch (type)
             {
                 case SplitType.Semicolon:
-                {
-                    //为了避免英文符号填成了中文符号 我们先进行一个替换
-                    while (newStr.IndexOf("；", StringComparison.Ordinal) != -1)
-                        newStr = newStr.Replace("；", ";");
-                    return newStr.Split(';');
-                }
+                    return newStr.Replace("；", ";").Split(';');
                 case SplitType.Comma:
-                {
-                    //为了避免英文符号填成了中文符号 我们先进行一个替换
-                    while (newStr.IndexOf("，", StringComparison.Ordinal) != -1)
-                        newStr = newStr.Replace("，", ",");
-                    return newStr.Split(',');
-                }
+                    return newStr.Replace("，", ",").Split(',');
                 case SplitType.Percent:
                     return newStr.Split('%');
                 case SplitType.Colon:
-                {
-                    //为了避免英文符号填成了中文符号 我们先进行一个替换
-                    while (newStr.IndexOf("：", StringComparison.Ordinal) != -1)
-                        newStr = newStr.Replace("：", ":");
-                    return newStr.Split(':');
-                }
+                    return newStr.Replace("：", ":").Split(':');
                 case SplitType.Space:
                     return newStr.Split(' ');
                 case SplitType.Pipe:
@@ -84,10 +70,10 @@ namespace FinkFramework.Runtime.Utils
         public static int[] SplitStrToIntArr(string str, SplitType type = SplitType.Semicolon)
         {
             //得到拆分后的字符串数组
-            string[] strs = SplitStrToStrArr(str, type);
+            string[] strs = SplitStrToStrArr(str, type).Where(s => !string.IsNullOrWhiteSpace(s)).ToArray();
             return strs.Length == 0 ? Array.Empty<int>() :
                 //把字符串数组 转换成 int数组 
-                Array.ConvertAll(strs, int.Parse);
+                Array.ConvertAll(strs, s => int.Parse(s.Trim()));
         }
         /// <summary>
         /// 专门用来拆分多组键值对形式的数据的 以int返回
@@ -99,13 +85,13 @@ namespace FinkFramework.Runtime.Utils
         public static void SplitStrToIntArrTwice(string str, SplitType typeOne, SplitType typeTwo, UnityAction<int, int> callBack)
         {
             string[] strs = SplitStrToStrArr(str, typeOne);
-            if (strs.Length == 0)
+            if (strs.Length == 0 || callBack == null)
                 return;
             foreach (var t in strs)
             {
                 //拆分单个道具的ID和数量信息
                 var ints = SplitStrToIntArr(t, typeTwo);
-                if (ints.Length == 0)
+                if (ints.Length < 2)
                     continue;
                 callBack.Invoke(ints[0], ints[1]);
             }
@@ -120,13 +106,13 @@ namespace FinkFramework.Runtime.Utils
         public static void SplitStrToStrArrTwice(string str, SplitType typeOne, SplitType typeTwo, UnityAction<string, string> callBack)
         {
             string[] strs = SplitStrToStrArr(str, typeOne);
-            if (strs.Length == 0)
+            if (strs.Length == 0 || callBack == null)
                 return;
             foreach (var t in strs)
             {
                 //拆分单个道具的ID和数量信息
                 var strs2 = SplitStrToStrArr(t, typeTwo);
-                if (strs2.Length == 0)
+                if (strs2.Length < 2)
                     continue;
                 callBack.Invoke(strs2[0], strs2[1]);
             }
@@ -187,7 +173,7 @@ namespace FinkFramework.Runtime.Utils
         /// <returns></returns>
         private static string BigDataChange(int num, int company, string bigCompany, string littleCompany)
         {
-            resultStr.Clear();
+            var resultStr = new StringBuilder();
             //有几亿、几万
             resultStr.Append(num / company);
             resultStr.Append(bigCompany);
@@ -231,7 +217,7 @@ namespace FinkFramework.Runtime.Utils
             //计算秒
             second = s % 60;
             //拼接
-            resultStr.Clear();
+            var resultStr = new StringBuilder();
             //如果小时不为0 或者 不忽略0 
             if (hour != 0 || !ignoreZero)
             {
@@ -254,7 +240,7 @@ namespace FinkFramework.Runtime.Utils
             //如果传入的参数是0秒时
             if(resultStr.Length == 0)
             {
-                resultStr.Append(0);
+                resultStr.Append(isKeepLen ? "00" : "0");
                 resultStr.Append(secondStr);
             }
 
@@ -282,6 +268,7 @@ namespace FinkFramework.Runtime.Utils
         {
             if (string.IsNullOrEmpty(input)) return input;
             input = RemoveInvalidChars(input);
+            if (string.IsNullOrEmpty(input)) return string.Empty;
             return char.ToLowerInvariant(input[0]) + input[1..];
         }
 
@@ -292,6 +279,7 @@ namespace FinkFramework.Runtime.Utils
         {
             if (string.IsNullOrEmpty(input)) return input;
             input = RemoveInvalidChars(input);
+            if (string.IsNullOrEmpty(input)) return string.Empty;
             return char.ToUpperInvariant(input[0]) + input.Substring(1);
         }
 
@@ -300,8 +288,14 @@ namespace FinkFramework.Runtime.Utils
         /// </summary>
         public static string RemoveInvalidChars(string input)
         {
-            var valid = input.Where(c => char.IsLetterOrDigit(c) || c == '_').ToArray();
-            return new string(valid);
+            if (string.IsNullOrEmpty(input)) return string.Empty;
+            var sb = new StringBuilder(input.Length);
+            foreach (char c in input)
+            {
+                if (char.IsLetterOrDigit(c) || c == '_')
+                    sb.Append(c);
+            }
+            return sb.ToString();
         }
         
         /// <summary>
@@ -344,12 +338,13 @@ namespace FinkFramework.Runtime.Utils
             if (!input.StartsWith("{") && !input.StartsWith("["))
                 input = "{" + input + "}";
 
-            // ---------- 自动补引号 ----------
+            // ---------- 自动补引号（跳过已加引号的字符串值内部） ----------
             // 将 {HP:100,MP:50} → {"HP":100,"MP":50}
-            input = System.Text.RegularExpressions.Regex.Replace(
+            input = UnquotedJsonKeyRegex.Replace(
                 input,
-                @"([{,]\s*)([A-Za-z0-9_]+)(\s*:)",
-                "$1\"$2\"$3");
+                match => match.Groups[1].Success
+                    ? match.Groups[1].Value
+                    : $"{match.Groups[2].Value}\"{match.Groups[3].Value}\"{match.Groups[4].Value}");
 
             return input;
         }
@@ -390,19 +385,19 @@ namespace FinkFramework.Runtime.Utils
                 .Replace("、", ",")
                 .Trim();
 
-            // --- 自动替换异常括号成中括号 ---
-            if (input.StartsWith("(") && input.EndsWith(")"))
-                input = "[" + input.Trim('(', ')') + "]";
-            if (input.StartsWith("{") && input.EndsWith("}"))
+            // --- 自动替换异常括号成中括号（仅剥离最外层一对，避免破坏嵌套括号） ---
+            if (input.Length >= 2 && input.StartsWith("(") && input.EndsWith(")"))
+                input = "[" + input[1..^1] + "]";
+            if (input.Length >= 2 && input.StartsWith("{") && input.EndsWith("}"))
             {
                 // 如果看起来更像数组而非字典（内部全是数字或逗号），也转成 []
-                string inner = input.Trim('{', '}');
+                string inner = input[1..^1];
                 if (!inner.Contains(":") && (inner.Contains(",") || inner.Contains(" ")))
                     input = "[" + inner + "]";
             }
 
             // --- JSON自动修复 ---
-            if ((input.Contains(":") && !input.Contains("\"")) || input.Contains("“") || input.Contains("「"))
+            if (input.Contains(":") && !input.Contains("\""))
                 input = NormalizeJsonString(input);
 
             // --- 清除多余空格、换行 ---

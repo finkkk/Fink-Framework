@@ -27,6 +27,8 @@ namespace FinkFramework.Editor.Utils
             string sourceRoot = DataPipelinePath.ExcelRoot;
             string[] excelFiles = Directory.Exists(sourceRoot)
                 ? Directory.GetFiles(sourceRoot, "*.xlsx", SearchOption.AllDirectories)
+                    .Where(path => !Path.GetFileName(path).StartsWith("~$", StringComparison.Ordinal))
+                    .ToArray()
                 : Array.Empty<string>();
 
             // 没有数据表时允许框架作为纯功能模块使用。
@@ -76,10 +78,14 @@ namespace FinkFramework.Editor.Utils
                         $"构建失败：数据清单格式与当前数据模式不一致：{entry.key} ({entry.extension})"
                     );
 
-                string filePath = Path.Combine(
+                string streamingFullRoot = Path.GetFullPath(Application.streamingAssetsPath)
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                    + Path.DirectorySeparatorChar;
+                string filePath = Path.GetFullPath(Path.Combine(
                     Application.streamingAssetsPath,
-                    entry.relativePath + entry.extension
-                );
+                    entry.relativePath + entry.extension));
+                if (!filePath.StartsWith(streamingFullRoot, StringComparison.OrdinalIgnoreCase))
+                    throw new BuildFailedException($"构建失败：清单路径越界：{entry.key} ({entry.relativePath})");
 
                 if (!File.Exists(filePath))
                     throw new BuildFailedException($"构建失败：清单引用的数据文件不存在：{filePath}");

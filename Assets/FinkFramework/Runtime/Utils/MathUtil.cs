@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Buffers;
 using FinkFramework.Runtime.Environments;
 using FinkFramework.Runtime.Visualization;
@@ -61,7 +61,7 @@ namespace FinkFramework.Runtime.Utils
         public static float Percent01(float value, float min, float max)
         {
             if (Math.Abs(max - min) < 0.00001f) return 0f;
-            return (value - min) / (max - min);
+            return Mathf.Clamp01((value - min) / (max - min));
         }
 
         /// <summary>
@@ -159,6 +159,9 @@ namespace FinkFramework.Runtime.Utils
         /// <returns>是否在指定范围内</returns>
         public static bool CheckObjDistance(Vector3 pos1, Vector3 pos2, float dis, PlaneType plane = PlaneType.XYZ)
         {
+            if (dis < 0f)
+                return false;
+
             float dx, dy;
             switch (plane)
             {
@@ -223,55 +226,67 @@ namespace FinkFramework.Runtime.Utils
         public static bool IsInSectorRange(Vector3 pos, Vector3 forward, Vector3 targetPos, float radius, float angle, PlaneType plane = PlaneType.XYZ,bool gizmosToggle = true)
         {
             bool result;
-            bool inRadius = true;
-            switch (plane)
+            if (radius < 0f || angle < 0f)
             {
-                case PlaneType.XY:
+                result = false;
+            }
+            else
+            {
+                const float epsilonSqr = 1e-6f;
+                float radiusSqr = radius * radius;
+                float cosHalf = Mathf.Cos(Mathf.Min(angle, 360f) * 0.5f * Mathf.Deg2Rad);
+                switch (plane)
                 {
-                    Vector2 dir = new Vector2(targetPos.x - pos.x, targetPos.y - pos.y);
-                    if (dir.sqrMagnitude > radius * radius) inRadius = false;
+                    case PlaneType.XY:
+                    {
+                        Vector2 dir = new Vector2(targetPos.x - pos.x, targetPos.y - pos.y);
+                        if (dir.sqrMagnitude > radiusSqr) result = false;
+                        else if (dir.sqrMagnitude <= epsilonSqr) result = true;
+                        else
+                        {
+                            Vector2 fwd = new Vector2(forward.x, forward.y);
+                            result = fwd.sqrMagnitude > epsilonSqr && Vector2.Dot(fwd.normalized, dir.normalized) >= cosHalf;
+                        }
+                        break;
+                    }
 
-                    Vector2 fwd = new Vector2(forward.x, forward.y).normalized;
-                    dir.Normalize();
-                    float dot = Vector2.Dot(fwd, dir);
-                    result = inRadius && dot >= Mathf.Cos(angle * 0.5f * Mathf.Deg2Rad);
-                    break;
-                }
+                    case PlaneType.XZ:
+                    {
+                        Vector2 dir = new Vector2(targetPos.x - pos.x, targetPos.z - pos.z);
+                        if (dir.sqrMagnitude > radiusSqr) result = false;
+                        else if (dir.sqrMagnitude <= epsilonSqr) result = true;
+                        else
+                        {
+                            Vector2 fwd = new Vector2(forward.x, forward.z);
+                            result = fwd.sqrMagnitude > epsilonSqr && Vector2.Dot(fwd.normalized, dir.normalized) >= cosHalf;
+                        }
+                        break;
+                    }
 
-                case PlaneType.XZ:
-                {
-                    Vector2 dir = new Vector2(targetPos.x - pos.x, targetPos.z - pos.z);
-                    if (dir.sqrMagnitude > radius * radius) inRadius = false;
+                    case PlaneType.YZ:
+                    {
+                        Vector2 dir = new Vector2(targetPos.y - pos.y, targetPos.z - pos.z);
+                        if (dir.sqrMagnitude > radiusSqr) result = false;
+                        else if (dir.sqrMagnitude <= epsilonSqr) result = true;
+                        else
+                        {
+                            Vector2 fwd = new Vector2(forward.y, forward.z);
+                            result = fwd.sqrMagnitude > epsilonSqr && Vector2.Dot(fwd.normalized, dir.normalized) >= cosHalf;
+                        }
+                        break;
+                    }
 
-                    Vector2 fwd = new Vector2(forward.x, forward.z).normalized;
-                    dir.Normalize();
-                    float dot = Vector2.Dot(fwd, dir);
-                    result = inRadius && dot >= Mathf.Cos(angle * 0.5f * Mathf.Deg2Rad);
-                    break;
-                }
-
-                case PlaneType.YZ:
-                {
-                    Vector2 dir = new Vector2(targetPos.y - pos.y, targetPos.z - pos.z);
-                    if (dir.sqrMagnitude > radius * radius) inRadius = false;
-
-                    Vector2 fwd = new Vector2(forward.y, forward.z).normalized;
-                    dir.Normalize();
-                    float dot = Vector2.Dot(fwd, dir);
-                    result = inRadius && dot >= Mathf.Cos(angle * 0.5f * Mathf.Deg2Rad);
-                    break;
-                }
-
-                default: // XYZ 三维圆锥判定
-                {
-                    Vector3 dir = targetPos - pos;
-                    if (dir.sqrMagnitude > radius * radius) inRadius = false;
-
-                    dir.Normalize();
-                    Vector3 fwd = forward.normalized;
-                    float dot = Vector3.Dot(fwd, dir);
-                    result = inRadius && dot >= Mathf.Cos(angle * 0.5f * Mathf.Deg2Rad);
-                    break;
+                    default: // XYZ 三维圆锥判定
+                    {
+                        Vector3 dir = targetPos - pos;
+                        if (dir.sqrMagnitude > radiusSqr) result = false;
+                        else if (dir.sqrMagnitude <= epsilonSqr) result = true;
+                        else
+                        {
+                            result = forward.sqrMagnitude > epsilonSqr && Vector3.Dot(forward.normalized, dir.normalized) >= cosHalf;
+                        }
+                        break;
+                    }
                 }
             }
             // --- 可视化调试功能 ---
@@ -306,9 +321,7 @@ namespace FinkFramework.Runtime.Utils
                 
             if (hit)
             {
-                if (typeof(T) == typeof(RaycastHit))
-                    callBack((T)(object)hitInfo);  // 直接把 hitInfo 传出去
-                else if (typeof(T) == typeof(GameObject))
+                if (typeof(T) == typeof(GameObject))
                     callBack(hitInfo.collider.gameObject as T);
                 else if (typeof(T) == typeof(Collider))
                     callBack(hitInfo.collider as T);
@@ -351,9 +364,7 @@ namespace FinkFramework.Runtime.Utils
                 for (int i = 0; i < hitCount; i++)
                 {
                     RaycastHit hitInfo = hitInfos[i];
-                    if (typeof(T) == typeof(RaycastHit))
-                        callBack((T)(object)hitInfo);
-                    else if (typeof(T) == typeof(GameObject))
+                    if (typeof(T) == typeof(GameObject))
                         callBack(hitInfo.collider.gameObject as T);
                     else if (typeof(T) == typeof(Collider))
                         callBack(hitInfo.collider as T);

@@ -40,6 +40,7 @@ namespace FinkFramework.Runtime.UI.Layout
         private bool originalLayoutCaptured;
         private Canvas parentCanvas;
         private RenderMode lastRenderMode;
+        private UISafeAreaEdges lastEdges;
 
         private void Awake()
         {
@@ -62,7 +63,8 @@ namespace FinkFramework.Runtime.UI.Layout
             RenderMode renderMode = ResolveCanvasRenderMode();
             if (safeArea != lastSafeArea
                 || screenSize != lastScreenSize
-                || renderMode != lastRenderMode)
+                || renderMode != lastRenderMode
+                || edges != lastEdges)
                 ApplyNow();
         }
 
@@ -96,15 +98,16 @@ namespace FinkFramework.Runtime.UI.Layout
                 lastSafeArea = safeArea;
                 lastScreenSize = new Vector2Int(Screen.width, Screen.height);
                 lastRenderMode = renderMode;
+                lastEdges = edges;
                 return;
             }
 
             Vector2 anchorMin = safeArea.position;
             Vector2 anchorMax = safeArea.position + safeArea.size;
-            anchorMin.x /= Screen.width;
-            anchorMin.y /= Screen.height;
-            anchorMax.x /= Screen.width;
-            anchorMax.y /= Screen.height;
+            anchorMin.x = Mathf.Clamp01(anchorMin.x / Screen.width);
+            anchorMin.y = Mathf.Clamp01(anchorMin.y / Screen.height);
+            anchorMax.x = Mathf.Clamp01(anchorMax.x / Screen.width);
+            anchorMax.y = Mathf.Clamp01(anchorMax.y / Screen.height);
 
             if ((edges & UISafeAreaEdges.Left) == 0)
                 anchorMin.x = 0f;
@@ -115,6 +118,9 @@ namespace FinkFramework.Runtime.UI.Layout
             if ((edges & UISafeAreaEdges.Top) == 0)
                 anchorMax.y = 1f;
 
+            anchorMax.x = Mathf.Max(anchorMin.x, anchorMax.x);
+            anchorMax.y = Mathf.Max(anchorMin.y, anchorMax.y);
+
             rectTransform.anchorMin = anchorMin;
             rectTransform.anchorMax = anchorMax;
             rectTransform.offsetMin = Vector2.zero;
@@ -123,6 +129,7 @@ namespace FinkFramework.Runtime.UI.Layout
             lastSafeArea = safeArea;
             lastScreenSize = new Vector2Int(Screen.width, Screen.height);
             lastRenderMode = renderMode;
+            lastEdges = edges;
         }
 
         private void CacheRectTransform()
@@ -147,6 +154,7 @@ namespace FinkFramework.Runtime.UI.Layout
         {
             lastSafeArea = new Rect(float.NaN, float.NaN, float.NaN, float.NaN);
             lastScreenSize = new Vector2Int(-1, -1);
+            lastEdges = (UISafeAreaEdges)(-1);
         }
 
         private RenderMode ResolveCanvasRenderMode()

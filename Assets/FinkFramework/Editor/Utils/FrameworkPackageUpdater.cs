@@ -166,8 +166,17 @@ namespace FinkFramework.Editor.Utils
         private static bool IsCurrentPackage(string packageName)
         {
             UpdateJournal journal = ReadJournal();
-            return journal is { state: ImportingState } &&
-                   string.Equals(Path.GetFullPath(packageName), Path.GetFullPath(journal.packagePath), StringComparison.OrdinalIgnoreCase);
+            if (journal is not { state: ImportingState }
+                || string.IsNullOrEmpty(journal.packagePath)
+                || string.IsNullOrEmpty(packageName))
+            {
+                return false;
+            }
+
+            // Unity importPackage* 回调传入的是无路径、无 .unitypackage 后缀的包名。
+            string expectedName = Path.GetFileNameWithoutExtension(journal.packagePath);
+            string receivedName = Path.GetFileNameWithoutExtension(packageName);
+            return string.Equals(receivedName, expectedName, StringComparison.OrdinalIgnoreCase);
         }
 
         private static void Complete()

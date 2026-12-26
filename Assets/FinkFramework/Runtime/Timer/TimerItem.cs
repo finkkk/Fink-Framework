@@ -39,6 +39,10 @@ namespace FinkFramework.Runtime.Timer
         /// <summary>
         /// 是否在进行计时
         /// </summary>
+        /// <summary>
+        /// 池化代次版本号（每次初始化与回收时递增，防止回调内回收复用后继续操作新计时器）
+        /// </summary>
+        public int version;
         public bool isRunning;
 
         /// <summary>
@@ -58,6 +62,7 @@ namespace FinkFramework.Runtime.Timer
             UnityAction onIntervalCallback = null,
             bool startImmediately = true)
         {
+            unchecked { version++; }
             keyID = keyId;
             maxAllTime = allTime = totalTime;
             onOver = onComplete;
@@ -91,6 +96,7 @@ namespace FinkFramework.Runtime.Timer
         /// </summary>
         public void ResetInfo()
         {
+            unchecked { version++; }
             keyID = 0;
             allTime = 0;
             maxAllTime = 0;

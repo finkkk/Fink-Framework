@@ -50,7 +50,7 @@ namespace FinkFramework.Runtime.Input.InputSystem
         public float TimeoutSeconds { get; set; } = 10f;
 
         /// <summary>冲突时是允许绑定并警告，还是拒绝绑定。</summary>
-        public InputConflictMode ConflictMode { get; set; } = InputConflictMode.Warning;
+        public InputConflictMode? ConflictMode { get; set; }
 
         /// <summary>
         /// 兼容旧 API 的冲突开关。false 等价于 <see cref="InputConflictMode.Strict"/>；
@@ -85,7 +85,7 @@ namespace FinkFramework.Runtime.Input.InputSystem
             "<Mouse>/clickCount"
         };
 
-        internal NewInputRebindOptions Snapshot()
+        internal NewInputRebindOptions Snapshot(InputConflictMode defaultConflictMode = InputConflictMode.Warning)
         {
             float timeout = TimeoutSeconds;
             if (float.IsNaN(timeout) || float.IsInfinity(timeout) || timeout <= 0f)
@@ -95,9 +95,12 @@ namespace FinkFramework.Runtime.Input.InputSystem
                 ? ConflictScope
                 : NewInputConflictScope.ActionMap;
 
-            InputConflictMode conflictMode = Enum.IsDefined(typeof(InputConflictMode), ConflictMode)
-                ? ConflictMode
+            InputConflictMode fallbackMode = Enum.IsDefined(typeof(InputConflictMode), defaultConflictMode)
+                ? defaultConflictMode
                 : InputConflictMode.Warning;
+            InputConflictMode conflictMode = ConflictMode.HasValue && Enum.IsDefined(typeof(InputConflictMode), ConflictMode.Value)
+                ? ConflictMode.Value
+                : fallbackMode;
             if (!AllowConflicts && conflictMode == InputConflictMode.Warning)
                 conflictMode = InputConflictMode.Strict;
 

@@ -31,9 +31,10 @@ namespace FinkFramework.Editor.Utils
 
         internal static void Start(string packageUrl, string packagePath, string latestVersion)
         {
-            if (string.IsNullOrWhiteSpace(packageUrl))
+            if (!Uri.TryCreate(packageUrl, UriKind.Absolute, out Uri uri)
+                || !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
             {
-                LogUtil.Error("框架更新", "更新包下载地址为空。");
+                LogUtil.Error("框架更新", $"拒绝非 HTTPS 的更新包地址：{packageUrl}");
                 return;
             }
 
@@ -146,8 +147,9 @@ namespace FinkFramework.Editor.Utils
 
             try
             {
+                PathUtil.EnsureDirectory(_packagePath);
                 _request = UnityWebRequest.Get(_packageUrl);
-                _request.downloadHandler = new DownloadHandlerBuffer();
+                _request.downloadHandler = new DownloadHandlerFile(_packagePath);
                 _request.redirectLimit = 10;
                 _request.timeout = DownloadTimeoutSeconds;
                 _request.SetRequestHeader("User-Agent", "Fink-Framework-UpdateChecker");
@@ -211,33 +213,39 @@ namespace FinkFramework.Editor.Utils
 
             try
             {
-                byte[] package = request.downloadHandler?.data;
                 request.Dispose();
 
-                if (package == null || package.Length == 0)
+                if (!File.Exists(_packagePath))
+                    throw new InvalidDataException("更新包文件未能写入磁盘。");
+
+                long length = new FileInfo(_packagePath).Length;
+                if (length <= 0)
                     throw new InvalidDataException("服务器返回的更新包为空。");
 
-                File.WriteAllBytes(_packagePath, package);
-                _downloadedBytes = package.Length;
-                _totalBytes = package.Length;
+                _downloadedBytes = length;
+                _totalBytes = length;
                 _progress = 1f;
                 _status = "下载完成，正在准备导入更新包…";
                 _isDownloading = false;
                 _downloadFinished = true;
 
-                LogUtil.Info("框架更新", $"更新包下载完成：{FormatBytes(package.Length)}。");
+                LogUtil.Info("框架更新", $"更新包下载完成：{FormatBytes(length)}。");
                 RepaintWindow();
+                EditorApplication.delayCall -= StartPackageImport;
                 EditorApplication.delayCall += StartPackageImport;
             }
             catch (Exception ex)
             {
-                request.Dispose();
                 HandleDownloadFailure("保存更新包失败：" + ex.Message);
             }
         }
 
         private static void StartPackageImport()
         {
+            EditorApplication.delayCall -= StartPackageImport;
+            if (!_downloadFinished)
+                return;
+
             if (_window != null)
                 _window.Close();
 
@@ -247,6 +255,7 @@ namespace FinkFramework.Editor.Utils
         private static void HandleDownloadFailure(string error)
         {
             EditorApplication.update -= RepaintWhileDownloading;
+            EditorApplication.delayCall -= StartPackageImport;
             _isDownloading = false;
             _downloadFinished = false;
             _error = error;
@@ -258,6 +267,7 @@ namespace FinkFramework.Editor.Utils
         private static void CancelDownload(string message)
         {
             EditorApplication.update -= RepaintWhileDownloading;
+            EditorApplication.delayCall -= StartPackageImport;
 
             if (_request != null)
             {

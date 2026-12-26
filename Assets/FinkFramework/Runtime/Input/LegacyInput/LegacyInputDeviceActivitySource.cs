@@ -88,9 +88,18 @@ namespace FinkFramework.Runtime.Input.LegacyInput
 
             try
             {
+                bool keyboardAxisHeld = UnityInput.GetKey(KeyCode.W)
+                                        || UnityInput.GetKey(KeyCode.A)
+                                        || UnityInput.GetKey(KeyCode.S)
+                                        || UnityInput.GetKey(KeyCode.D)
+                                        || UnityInput.GetKey(KeyCode.UpArrow)
+                                        || UnityInput.GetKey(KeyCode.DownArrow)
+                                        || UnityInput.GetKey(KeyCode.LeftArrow)
+                                        || UnityInput.GetKey(KeyCode.RightArrow);
                 bool axesAreActive = Mathf.Abs(UnityInput.GetAxisRaw("Horizontal")) >= AxisActivationThreshold
                                       || Mathf.Abs(UnityInput.GetAxisRaw("Vertical")) >= AxisActivationThreshold;
-                bool activated = axesAreActive && !axesWereActive;
+                // 防止 WASD / 方向键触发共享轴（如松开 W+S 中的 S）被误判为手柄摇杆。
+                bool activated = axesAreActive && !axesWereActive && !keyboardAxisHeld;
                 axesWereActive = axesAreActive;
                 return activated;
             }

@@ -18,7 +18,18 @@ namespace FinkFramework.Editor.Modules.Data
         private Vector2 scroll;
         private Vector2 contentScrollPosition;
         private string logOutput = "";
-        private GUIStyle logStyle; 
+        private GUIStyle logStyle;
+        private Texture2D logBgTexture;
+
+        private void OnDisable()
+        {
+            logStyle = null;
+            if (logBgTexture)
+            {
+                DestroyImmediate(logBgTexture);
+                logBgTexture = null;
+            }
+        }
 
         [MenuItem("Fink Framework/数据管线系统/数据工具面板", false, 100)]
         public static void Open()
@@ -96,18 +107,23 @@ namespace FinkFramework.Editor.Modules.Data
             DrawSection("执行日志", () =>
             {
                 // log style 初始化
-                logStyle ??= new GUIStyle(EditorStyles.textArea)
+                if (logStyle == null || !logBgTexture)
                 {
-                    wordWrap = true,
-                    richText = true,
-                    fontSize = 12,
-                    normal =
+                    if (!logBgTexture)
+                        logBgTexture = MakeTex(1, 1, new Color(0.13f, 0.13f, 0.13f));
+                    logStyle = new GUIStyle(EditorStyles.textArea)
                     {
-                        textColor = new Color(0.85f, 0.85f, 0.85f),
-                        background = MakeTex(1, 1, new Color(0.13f, 0.13f, 0.13f))
-                    },
-                    padding = new RectOffset(6, 6, 6, 6)
-                };
+                        wordWrap = true,
+                        richText = true,
+                        fontSize = 12,
+                        normal =
+                        {
+                            textColor = new Color(0.85f, 0.85f, 0.85f),
+                            background = logBgTexture
+                        },
+                        padding = new RectOffset(6, 6, 6, 6)
+                    };
+                }
 
                 scroll = EditorGUILayout.BeginScrollView(scroll, GUILayout.Height(160));
                 GUILayout.TextArea(logOutput, logStyle);
@@ -181,7 +197,10 @@ namespace FinkFramework.Editor.Modules.Data
             Color[] pix = new Color[width * height];
             for (int i = 0; i < pix.Length; i++) pix[i] = col;
 
-            Texture2D result = new Texture2D(width, height);
+            Texture2D result = new Texture2D(width, height)
+            {
+                hideFlags = HideFlags.HideAndDontSave
+            };
             result.SetPixels(pix);
             result.Apply();
             return result;

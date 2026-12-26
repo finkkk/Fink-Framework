@@ -8,6 +8,26 @@ namespace FinkFramework.Editor.Modules.Settings.Loaders
     /// <summary>模块配置共用的资产创建与引用绑定，仅供编辑器主线程使用。</summary>
     internal static class SettingsAssetEditorUtility
     {
+        private static int batchSaveDepth;
+        private static bool batchHasDirty;
+
+        /// <summary>开启批量绑定保存作用域，延迟到最外层结束时统一执行一次 AssetDatabase.SaveAssets()。</summary>
+        internal static void BeginBatchSave() => batchSaveDepth++;
+
+        /// <summary>结束批量绑定保存作用域；若期间存在脏配置则触发一次统一保存。</summary>
+        internal static void EndBatchSave()
+        {
+            if (batchSaveDepth <= 0)
+                return;
+
+            batchSaveDepth--;
+            if (batchSaveDepth == 0 && batchHasDirty)
+            {
+                batchHasDirty = false;
+                AssetDatabase.SaveAssets();
+            }
+        }
+
         internal static T LoadOrCreate<T>(string path) where T : ScriptableObject
         {
             var asset = AssetDatabase.LoadAssetAtPath<T>(path);
@@ -37,7 +57,12 @@ namespace FinkFramework.Editor.Modules.Settings.Loaders
             return asset;
         }
 
-        internal static T Bind<T>(ScriptableObject owner, T current, string path, Action<T> assign)
+        internal static T Bind<T>(
+            ScriptableObject owner,
+            T current,
+            string path,
+            Action<T> assign,
+            bool saveImmediately = true)
             where T : ScriptableObject
         {
             if (!owner) throw new ArgumentNullException(nameof(owner));
@@ -46,7 +71,13 @@ namespace FinkFramework.Editor.Modules.Settings.Loaders
             Undo.RecordObject(owner, "绑定模块配置");
             assign(asset);
             EditorUtility.SetDirty(owner);
-            AssetDatabase.SaveAssets();
+            if (saveImmediately)
+            {
+                if (batchSaveDepth > 0)
+                    batchHasDirty = true;
+                else
+                    AssetDatabase.SaveAssets();
+            }
             return asset;
         }
 

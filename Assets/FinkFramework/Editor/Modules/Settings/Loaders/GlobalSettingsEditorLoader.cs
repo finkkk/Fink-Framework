@@ -20,19 +20,27 @@ namespace FinkFramework.Editor.Modules.Settings.Loaders
         /// <returns>模块引用完整的根配置；路径冲突时抛出配置错误，不覆盖原文件。</returns>
         public static GlobalSettingsAsset LoadOrCreate()
         {
-            var global = SettingsAssetEditorUtility.LoadOrCreate<GlobalSettingsAsset>(AssetPath);
-            DataSettingsEditorLoader.GetOrCreateDataSettings(global);
-            SaveSettingsEditorLoader.GetOrCreateSaveSettings(global);
-            InputSettingsEditorLoader.GetOrCreateInputSettings(global);
-            UISettingsEditorLoader.GetOrCreateUISettings(global);
-            var backend = ResBackendSettingsEditorLoader.GetOrCreateResourceBackendSettings(global);
-            if (backend.ResourceBackend == EnvironmentState.ResourceBackendType.AssetBundle)
-                ResBackendSettingsEditorLoader.GetOrCreateAssetBundleSettings(backend);
-            else if (backend.ResourceBackend == EnvironmentState.ResourceBackendType.Addressables)
-                ResBackendSettingsEditorLoader.GetOrCreateAddressablesSettings(backend);
-            AudioSettingsEditorLoader.GetOrCreateAudioSettings(global);
-            LocalizationSettingsEditorLoader.GetOrCreateLocalizationSettings(global);
-            return global;
+            SettingsAssetEditorUtility.BeginBatchSave();
+            try
+            {
+                var global = SettingsAssetEditorUtility.LoadOrCreate<GlobalSettingsAsset>(AssetPath);
+                DataSettingsEditorLoader.GetOrCreateDataSettings(global);
+                SaveSettingsEditorLoader.GetOrCreateSaveSettings(global);
+                InputSettingsEditorLoader.GetOrCreateInputSettings(global);
+                UISettingsEditorLoader.GetOrCreateUISettings(global);
+                var backend = ResBackendSettingsEditorLoader.GetOrCreateResourceBackendSettings(global);
+                if (backend.ResourceBackend == EnvironmentState.ResourceBackendType.AssetBundle)
+                    ResBackendSettingsEditorLoader.GetOrCreateAssetBundleSettings(backend);
+                else if (backend.ResourceBackend == EnvironmentState.ResourceBackendType.Addressables)
+                    ResBackendSettingsEditorLoader.GetOrCreateAddressablesSettings(backend);
+                AudioSettingsEditorLoader.GetOrCreateAudioSettings(global);
+                LocalizationSettingsEditorLoader.GetOrCreateLocalizationSettings(global);
+                return global;
+            }
+            finally
+            {
+                SettingsAssetEditorUtility.EndBatchSave();
+            }
         }
     }
 }

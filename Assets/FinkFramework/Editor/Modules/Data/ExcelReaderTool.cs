@@ -32,30 +32,43 @@ namespace FinkFramework.Editor.Modules.Data
         public static ExcelHeader ReadHeader(IExcelDataReader reader)
         {
             // === 读取字段名 ===
-            reader.Read();
+            if (!reader.Read())
+                throw new System.IO.InvalidDataException("Excel 缺少第 1 行（字段名表头）。");
+
             var names = Enumerable.Range(0, reader.FieldCount)
-                .Select(i => reader.GetString(i)?.Trim() ?? "")
+                .Select(i => reader.GetValue(i)?.ToString()?.Trim() ?? "")
                 .ToArray();
+
             // === 读取字段类型 ===
-            reader.Read();
+            if (!reader.Read())
+                throw new System.IO.InvalidDataException("Excel 缺少第 2 行（字段类型表头）。");
+
             var types = Enumerable.Range(0, reader.FieldCount)
-                .Select(i => reader.GetString(i)?.Trim() ?? "string")
+                .Select(i =>
+                {
+                    string rawType = reader.GetValue(i)?.ToString()?.Trim();
+                    return string.IsNullOrEmpty(rawType) ? "string" : rawType;
+                })
                 .ToArray();
+
             // === 读取描述行内容 ===
-            string[] descs = new string[reader.FieldCount];
+            string[] descs = new string[names.Length];
             bool hasDesc = reader.Read();
             if (hasDesc)
             {
-                for (int i = 0; i < reader.FieldCount; i++)
+                int descCount = System.Math.Min(reader.FieldCount, descs.Length);
+                for (int i = 0; i < descCount; i++)
                 {
                     object v = reader.GetValue(i);
-                    descs[i] = v?.ToString().Trim() ?? "";
+                    descs[i] = v?.ToString()?.Trim() ?? "";
                 }
+                for (int i = descCount; i < descs.Length; i++)
+                    descs[i] = "";
             }
             else
             {
                 // 若第三行缺失，则全部设为空
-                for (int i = 0; i < reader.FieldCount; i++)
+                for (int i = 0; i < descs.Length; i++)
                     descs[i] = "";
             }
 

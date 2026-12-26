@@ -12,13 +12,14 @@
     "precompiledReferences": [],
     "autoReferenced": true,
     "defineConstraints": [
-        "ENABLE_INPUT_SYSTEM"
+        "ENABLE_INPUT_SYSTEM",
+        "HAS_INPUT_SYSTEM_PACKAGE"
     ],
     "versionDefines": [
         {
             "name": "com.unity.inputsystem",
             "expression": "",
-            "define": "ENABLE_INPUT_SYSTEM"
+            "define": "HAS_INPUT_SYSTEM_PACKAGE"
         }
     ],
     "noEngineReferences": false

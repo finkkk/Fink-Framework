@@ -51,7 +51,7 @@ namespace FinkFramework.Runtime.Input.InputSystem
         {
             bool gamepadPressed = Gamepad.current != null
                                  && (Gamepad.current.dpad.ReadValue().sqrMagnitude > 0.01f
-                                     || Gamepad.current.leftStick.ReadValue().sqrMagnitude > 0.25f
+                                     || Gamepad.current.leftStick.ReadValue().sqrMagnitude > 0.25f * 0.25f
                                      || Gamepad.current.buttonSouth.wasPressedThisFrame);
 
             Keyboard keyboard = Keyboard.current;

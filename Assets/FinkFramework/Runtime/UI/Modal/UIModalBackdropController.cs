@@ -23,15 +23,21 @@ namespace FinkFramework.Runtime.UI.Modal
 
             Configure(backdrop, record);
             backdrop.SetActive(true);
-            backdrop.transform.SetSiblingIndex(panelTransform.GetSiblingIndex());
+            backdrop.transform.SetAsLastSibling();
             panelTransform.SetAsLastSibling();
+        }
+
+        public void ClearClickRelay(UIPanelRecord record)
+        {
+            if (record?.ModalBackdrop)
+                record.ModalBackdrop.GetComponent<UIModalBackdropClickRelay>()?.Set(null);
         }
 
         public void Hide(UIPanelRecord record)
         {
             if (record?.ModalBackdrop)
             {
-                record.ModalBackdrop.GetComponent<UIModalBackdropClickRelay>()?.Set(null);
+                ClearClickRelay(record);
                 record.ModalBackdrop.SetActive(false);
             }
         }

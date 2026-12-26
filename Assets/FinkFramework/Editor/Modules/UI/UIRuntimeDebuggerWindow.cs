@@ -338,15 +338,31 @@ namespace FinkFramework.Editor.Modules.UI
             using (new EditorGUI.DisabledScope(!CanFocus(snapshot.State)))
             {
                 if (GUILayout.Button("定位焦点", FFEditorStyles.ActionButton))
+                {
                     UIManager.TryGetInstance()?.Focus(snapshot.Key);
+                    RefreshSnapshots();
+                    Repaint();
+                }
             }
 
             using (new EditorGUI.DisabledScope(!CanClose(snapshot.State)))
             {
                 if (GUILayout.Button("关闭", FFEditorStyles.ActionButton))
+                {
                     UIManager.TryGetInstance()?.Close(snapshot.Key);
+                    RefreshSnapshots();
+                    Repaint();
+                }
+            }
+
+            using (new EditorGUI.DisabledScope(!CanCloseAndRelease(snapshot.State)))
+            {
                 if (GUILayout.Button("关闭并释放", FFEditorStyles.ActionButton))
+                {
                     UIManager.TryGetInstance()?.Close(snapshot.Key, true);
+                    RefreshSnapshots();
+                    Repaint();
+                }
             }
             EditorGUILayout.EndHorizontal();
             EditorGUILayout.EndVertical();
@@ -450,6 +466,9 @@ namespace FinkFramework.Editor.Modules.UI
             state is UIPanelState.Opening or UIPanelState.Active;
 
         private static bool CanClose(UIPanelState state) =>
+            state is not (UIPanelState.Hidden or UIPanelState.Disposed or UIPanelState.Failed);
+
+        private static bool CanCloseAndRelease(UIPanelState state) =>
             state is not (UIPanelState.Disposed or UIPanelState.Failed);
 
         private static string GetStateName(UIPanelState state) => state switch

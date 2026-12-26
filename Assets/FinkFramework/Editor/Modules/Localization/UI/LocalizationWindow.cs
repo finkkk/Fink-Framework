@@ -56,6 +56,7 @@ namespace FinkFramework.Editor.Modules.Localization.UI
         private GUIStyle tableRowStyle;
         private int missingFileCount;
         private bool externalFilesChanged;
+        private double nextExternalFileCheckTime;
 
         #endregion
 
@@ -121,6 +122,11 @@ namespace FinkFramework.Editor.Modules.Localization.UI
             ReloadSettings();
         }
 
+        private void OnFocus()
+        {
+            nextExternalFileCheckTime = 0d;
+        }
+
         private void OnGUI()
         {
             if (settings == null)
@@ -142,7 +148,12 @@ namespace FinkFramework.Editor.Modules.Localization.UI
                 return;
             }
 
-            externalFilesChanged = HasExternalFileChanges();
+            double now = EditorApplication.timeSinceStartup;
+            if (now >= nextExternalFileCheckTime)
+            {
+                externalFilesChanged = HasExternalFileChanges();
+                nextExternalFileCheckTime = now + 1.0;
+            }
             DrawToolbar();
             DrawEditActions();
             GUILayout.Space(6);
@@ -209,6 +220,7 @@ namespace FinkFramework.Editor.Modules.Localization.UI
             missingFileCount = 0;
             hasPendingChanges = false;
             externalFilesChanged = false;
+            nextExternalFileCheckTime = EditorApplication.timeSinceStartup + 1.0;
             loadedKeySnapshot.Clear();
             loadedValuesSnapshot.Clear();
             newKeyDraft = string.Empty;

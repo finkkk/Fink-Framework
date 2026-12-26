@@ -755,6 +755,7 @@ namespace FinkFramework.Runtime.Localization
             if (Settings.LoadingMode != RuntimeLoadingMode.LoadAll
                 && !string.Equals(previousLocale, Settings.DefaultFallbackLocale, StringComparison.OrdinalIgnoreCase))
             {
+                RemoveFailedTableLoads(previousLocale);
                 database.RemoveLocale(previousLocale);
             }
 
@@ -1168,25 +1169,38 @@ namespace FinkFramework.Runtime.Localization
                 || asyncPreloadAttempted)
                 return true;
 
-            if (asyncReadyTask != null)
-                return await asyncReadyTask;
+            if (asyncReadyTask == null)
+            {
+                var completion = new TaskCompletionSource<bool>(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                asyncReadyTask = completion.Task;
+                RunEnsureAsyncReady(generation, completion).Forget();
+            }
 
-            var completion = new TaskCompletionSource<bool>(
-                TaskCreationOptions.RunContinuationsAsynchronously);
-            asyncReadyTask = completion.Task;
+            return await asyncReadyTask.AsUniTask().AttachExternalCancellation(cancellationToken);
+        }
+
+        private static async UniTaskVoid RunEnsureAsyncReady(
+            int generation,
+            TaskCompletionSource<bool> completion)
+        {
+            // 共享预加载任务不绑定首个调用者的 CancellationToken，避免单个 UI 销毁连带取消其他存活请求。
             try
             {
                 bool loadedAny;
                 switch (Settings.LoadingMode)
                 {
                     case RuntimeLoadingMode.LoadAll:
-                        loadedAny = await LoadAllSupportedLocalesAsync(cancellationToken);
+                        loadedAny = await LoadAllSupportedLocalesAsync(CancellationToken.None);
                         break;
 
                     case RuntimeLoadingMode.OnDemandLocalePackage:
-                        loadedAny = await LoadAllCategoriesAsync(CurrentLocale, cancellationToken);
+                        loadedAny = await LoadAllCategoriesAsync(CurrentLocale, CancellationToken.None);
                         if (generation != runtimeGeneration || !IsEnabled)
-                        { completion.TrySetResult(false); return false; }
+                        {
+                            completion.TrySetResult(false);
+                            return;
+                        }
                         if (!string.Equals(
                                 CurrentLocale,
                                 Settings.DefaultFallbackLocale,
@@ -1194,7 +1208,7 @@ namespace FinkFramework.Runtime.Localization
                         {
                             loadedAny |= await LoadAllCategoriesAsync(
                                 Settings.DefaultFallbackLocale,
-                                cancellationToken);
+                                CancellationToken.None);
                         }
                         break;
 
@@ -1206,25 +1220,24 @@ namespace FinkFramework.Runtime.Localization
                 if (generation != runtimeGeneration)
                 {
                     completion.TrySetResult(false);
-                    return false;
+                    return;
                 }
 
                 bool result = loadedAny || Settings.Categories.Count == 0;
                 asyncPreloadAttempted = true;
                 completion.TrySetResult(result);
-                return result;
             }
             catch (OperationCanceledException)
             {
                 completion.TrySetCanceled();
-                asyncReadyTask = null;
-                throw;
+                if (generation == runtimeGeneration && asyncReadyTask == completion.Task)
+                    asyncReadyTask = null;
             }
             catch (Exception exception)
             {
                 completion.TrySetException(exception);
-                asyncReadyTask = null;
-                throw;
+                if (generation == runtimeGeneration && asyncReadyTask == completion.Task)
+                    asyncReadyTask = null;
             }
         }
 
@@ -1479,33 +1492,44 @@ namespace FinkFramework.Runtime.Localization
         {
             if (manifest != null)
                 return true;
-            if (manifestAsyncLoadTask != null)
-                return await manifestAsyncLoadTask;
-            if (manifestAsyncLoadAttempted)
-                return false;
+            if (manifestAsyncLoadTask == null)
+            {
+                if (manifestAsyncLoadAttempted)
+                    return false;
 
-            int generation = runtimeGeneration;
-            manifestAsyncLoadAttempted = true;
-            var completion = new TaskCompletionSource<bool>(
-                TaskCreationOptions.RunContinuationsAsynchronously);
-            manifestAsyncLoadTask = completion.Task;
-            string manifestPath = LocalizationPath.GetManifestPath(
-                LocalizationPath.GetStreamingDataRoot());
+                int generation = runtimeGeneration;
+                manifestAsyncLoadAttempted = true;
+                var completion = new TaskCompletionSource<bool>(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                manifestAsyncLoadTask = completion.Task;
+                string manifestPath = LocalizationPath.GetManifestPath(
+                    LocalizationPath.GetStreamingDataRoot());
+                RunEnsureManifestLoadedAsync(generation, manifestPath, completion).Forget();
+            }
+
+            return await manifestAsyncLoadTask.AsUniTask().AttachExternalCancellation(cancellationToken);
+        }
+
+        private static async UniTaskVoid RunEnsureManifestLoadedAsync(
+            int generation,
+            string manifestPath,
+            TaskCompletionSource<bool> completion)
+        {
             try
             {
                 string json = await dataSource.ReadManifestAsync(
                     manifestPath,
-                    cancellationToken);
+                    CancellationToken.None);
                 if (string.IsNullOrWhiteSpace(json))
                 {
                     completion.TrySetResult(false);
-                    return false;
+                    return;
                 }
 
                 if (generation != runtimeGeneration)
                 {
                     completion.TrySetResult(false);
-                    return false;
+                    return;
                 }
 
                 bool loaded;
@@ -1525,27 +1549,28 @@ namespace FinkFramework.Runtime.Localization
                 }
 
                 completion.TrySetResult(loaded);
-                return loaded;
             }
             catch (OperationCanceledException)
             {
-                manifestAsyncLoadAttempted = false;
-                manifestAsyncLoadTask = null;
+                if (generation == runtimeGeneration && manifestAsyncLoadTask == completion.Task)
+                {
+                    manifestAsyncLoadAttempted = false;
+                    manifestAsyncLoadTask = null;
+                }
                 completion.TrySetCanceled();
-                throw;
             }
             catch (Exception exception)
             {
                 LogUtil.Warn(
                     "Localization",
                     $"读取本地化清单失败，将回退到分类探测：{exception.Message}");
-                manifest = null;
+                if (generation == runtimeGeneration)
+                    manifest = null;
                 completion.TrySetResult(false);
-                return false;
             }
             finally
             {
-                if (manifestAsyncLoadTask == completion.Task)
+                if (generation == runtimeGeneration && manifestAsyncLoadTask == completion.Task)
                     manifestAsyncLoadTask = null;
             }
         }
@@ -1668,36 +1693,48 @@ namespace FinkFramework.Runtime.Localization
             string loadKey = BuildTableLoadKey(normalizedLocale, category);
             if (failedTableLoads.Contains(loadKey))
                 return false;
-            if (tasks.TryGetValue(loadKey, out Task<bool> existingTask))
-                return await existingTask;
+            if (!tasks.TryGetValue(loadKey, out Task<bool> existingTask))
+            {
+                var completion = new TaskCompletionSource<bool>(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                existingTask = completion.Task;
+                tasks[loadKey] = existingTask;
+                RunLoadCategoryAsync(tasks, loadKey, category, normalizedLocale, generation, completion).Forget();
+            }
 
-            var completion = new TaskCompletionSource<bool>(
-                TaskCreationOptions.RunContinuationsAsynchronously);
-            asyncTableLoadTasks[loadKey] = completion.Task;
+            return await existingTask.AsUniTask().AttachExternalCancellation(cancellationToken);
+        }
 
+        private static async UniTaskVoid RunLoadCategoryAsync(
+            Dictionary<string, Task<bool>> tasks,
+            string loadKey,
+            string category,
+            string normalizedLocale,
+            int generation,
+            TaskCompletionSource<bool> completion)
+        {
             try
             {
+                // 共享表加载任务不绑定首个调用者的 token，每个等待方各自 AttachExternalCancellation。
                 bool loaded = await LoadCategoryAsyncCore(
                     category,
                     normalizedLocale,
                     generation,
-                    cancellationToken);
+                    CancellationToken.None);
                 completion.TrySetResult(loaded);
-                return loaded;
             }
             catch (OperationCanceledException)
             {
                 completion.TrySetCanceled();
-                throw;
             }
             catch (Exception exception)
             {
                 completion.TrySetException(exception);
-                throw;
             }
             finally
             {
-                if (tasks.TryGetValue(loadKey, out Task<bool> currentTask)
+                if (generation == runtimeGeneration
+                    && tasks.TryGetValue(loadKey, out Task<bool> currentTask)
                     && currentTask == completion.Task)
                 {
                     tasks.Remove(loadKey);
@@ -1728,6 +1765,15 @@ namespace FinkFramework.Runtime.Localization
                 cancellationToken);
             if (generation != runtimeGeneration)
                 return false;
+
+            // 按需模式下，若等待读取期间已切换语言，放弃写回已卸载语言的表。
+            if (Settings != null
+                && Settings.LoadingMode != RuntimeLoadingMode.LoadAll
+                && !string.Equals(normalizedLocale, CurrentLocale, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(normalizedLocale, Settings.DefaultFallbackLocale, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
 
             if (fileData == null)
             {

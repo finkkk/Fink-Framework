@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using ExcelDataReader;
 using FinkFramework.Runtime.Data;
 using FinkFramework.Runtime.Environments;
@@ -106,7 +107,7 @@ namespace FinkFramework.Editor.Modules.Data
                 var listInstance = Activator.CreateInstance(listType);
                 var addMethod = listType.GetMethod("Add");
 
-                using var stream = File.Open(excelPath, FileMode.Open, FileAccess.Read);
+                using var stream = File.Open(excelPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                 using var reader = ExcelReaderFactory.CreateReader(stream);
                 // 读取表格前三行数据信息
                 var header = ExcelReaderTool.ReadHeader(reader);
@@ -116,7 +117,20 @@ namespace FinkFramework.Editor.Modules.Data
                 var check = ExcelReaderTool.CheckFieldDefinitions(
                     tableName, fieldNames, fieldTypes
                 );
+                if (check.hasError)
+                {
+                    LogUtil.Error("DataExportTool", $"[{tableName}] 表头校验失败，中止导出。");
+                    return false;
+                }
                 var skipColumn = check.skipColumn;
+
+                // 在行循环外按表缓存 FieldInfo，避免 row × col 次重复反射查找。
+                var cachedFields = new FieldInfo[fieldNames.Length];
+                for (int i = 0; i < fieldNames.Length; i++)
+                {
+                    if (!skipColumn[i] && !string.IsNullOrEmpty(fieldNames[i]))
+                        cachedFields[i] = dataType.GetField(fieldNames[i]);
+                }
 
                 // === 数据行 ===
                 int rowIndex = 4;
@@ -140,11 +154,17 @@ namespace FinkFramework.Editor.Modules.Data
                     }
 
                     var rowObj = Activator.CreateInstance(dataType);
+                    int colCount = Math.Min(reader.FieldCount, Math.Min(fieldNames.Length, skipColumn.Length));
 
-                    for (int i = 0; i < reader.FieldCount; i++)
+                    for (int i = 0; i < colCount; i++)
                     {
-                        // 跳过未生成类型的列
-                        if (skipColumn[i]) continue;
+                        // 未生成类型的列必须报错而不是静默丢弃，避免写出残缺数据。
+                        if (skipColumn[i])
+                        {
+                            hasError = true;
+                            LogUtil.Error("DataExportTool", $"[{tableName}] 第 {i + 1} 列 '{fieldNames[i]}' 类型 '{fieldTypes[i]}' 无法解析，请先重新生成数据类。");
+                            continue;
+                        }
                         
                         if (string.IsNullOrEmpty(fieldNames[i])) continue;
 
@@ -173,7 +193,14 @@ namespace FinkFramework.Editor.Modules.Data
                         
                         try
                         {
-                            dataType.GetField(fieldNames[i])?.SetValue(rowObj, pr.value);
+                            var field = cachedFields[i];
+                            if (field == null)
+                            {
+                                hasError = true;
+                                LogUtil.Error("DataExportTool", $"[{tableName}] 类 {dataType.Name} 中缺少字段 '{fieldNames[i]}'，请先重新生成数据类。");
+                                continue;
+                            }
+                            field.SetValue(rowObj, pr.value);
                         }
                         catch (Exception e)
                         {

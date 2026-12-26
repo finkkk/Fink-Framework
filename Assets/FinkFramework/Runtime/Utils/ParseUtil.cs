@@ -146,12 +146,28 @@ namespace FinkFramework.Runtime.Utils
                     return "";
                 case "int":
                     return 0;
+                case "uint":
+                    return 0u;
+                case "short":
+                    return (short)0;
+                case "ushort":
+                    return (ushort)0;
+                case "byte":
+                    return (byte)0;
+                case "sbyte":
+                    return (sbyte)0;
                 case "float":
                     return 0f;
                 case "double":
                     return 0d;
+                case "decimal":
+                    return 0m;
                 case "long":
                     return 0L;
+                case "ulong":
+                    return 0UL;
+                case "char":
+                    return '\0';
                 case "bool":
                     return false;
                 case "Vector2":

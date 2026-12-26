@@ -23,7 +23,10 @@ namespace FinkFramework.Runtime.Input.InputSystem
         private static NewInputManager liveInstance;
 
         private readonly List<int> rebindBindingIndices = new();
-        private readonly List<Guid> actionMapsToRestore = new();
+        private readonly List<Guid> actionsToRestore = new();
+        private readonly CallbackChannel<InputAction.CallbackContext> actionStartedChannel = new();
+        private readonly CallbackChannel<InputAction.CallbackContext> actionPerformedChannel = new();
+        private readonly CallbackChannel<InputAction.CallbackContext> actionCanceledChannel = new();
 
         private InputActionAsset runtimeAsset;
         private bool ownsRuntimeAsset;
@@ -44,6 +47,7 @@ namespace FinkFramework.Runtime.Input.InputSystem
         private string currentAppliedPath;
         private NewInputConflictInfo? currentConflict;
         private NewInputConflictInfo? sessionConflict;
+        private string sessionConflictPath;
         private static bool playerPrefsWarningIssued;
 
         static NewInputManager()
@@ -72,13 +76,25 @@ namespace FinkFramework.Runtime.Input.InputSystem
         public InputActionAsset RuntimeAsset => runtimeAsset;
 
         /// <summary>任意受管 Action 进入 Started 阶段时触发。</summary>
-        public event Action<InputAction.CallbackContext> ActionStarted;
+        public event Action<InputAction.CallbackContext> ActionStarted
+        {
+            add => actionStartedChannel.Add(value);
+            remove => actionStartedChannel.Remove(value);
+        }
 
         /// <summary>任意受管 Action 进入 Performed 阶段时触发。</summary>
-        public event Action<InputAction.CallbackContext> ActionPerformed;
+        public event Action<InputAction.CallbackContext> ActionPerformed
+        {
+            add => actionPerformedChannel.Add(value);
+            remove => actionPerformedChannel.Remove(value);
+        }
 
         /// <summary>任意受管 Action 进入 Canceled 阶段时触发。</summary>
-        public event Action<InputAction.CallbackContext> ActionCanceled;
+        public event Action<InputAction.CallbackContext> ActionCanceled
+        {
+            add => actionCanceledChannel.Add(value);
+            remove => actionCanceledChannel.Remove(value);
+        }
 
         /// <summary>一条具体绑定成功改变或恢复后触发。</summary>
         public event Action<NewInputBindingInfo> BindingChanged;
@@ -149,10 +165,12 @@ namespace FinkFramework.Runtime.Input.InputSystem
 
         /// <summary>
         /// 使用 <see cref="PlayerInput"/> 当前实际使用的 Actions 初始化。
-        /// 默认直接管理 PlayerInput 已经隔离好的运行时资产；只有明确需要第二份副本时才设置 cloneActions。
+        /// 默认克隆一份运行时副本，避免单 PlayerInput 场景下直接修改原始 .inputactions 资产。
         /// </summary>
-        public NewInputBindingResult Initialize(PlayerInput playerInput, bool cloneActions = false)
+        public NewInputBindingResult Initialize(PlayerInput playerInput, bool cloneActions = true)
         {
+            if (!IsActive)
+                return NewInputBindingResult.Inactive;
             if (playerInput == null)
                 return NewInputBindingResult.InvalidAsset;
 
@@ -513,11 +531,12 @@ namespace FinkFramework.Runtime.Input.InputSystem
 
             rebindAction = action;
             requestedBindingId = bindingId;
-            rebindOptions = (options ?? CreateDefaultRebindOptions()).Snapshot();
+            rebindOptions = (options ?? CreateDefaultRebindOptions()).Snapshot(GetDefaultConflictMode());
             rebindCallback = callback;
             rebindStep = 0;
             cancelRequested = false;
             sessionConflict = null;
+            sessionConflictPath = null;
             try
             {
                 rebindOverridesBackup = runtimeAsset.SaveBindingOverridesAsJson();
@@ -603,8 +622,16 @@ namespace FinkFramework.Runtime.Input.InputSystem
         {
             if (!TryValidateMutable(out NewInputBindingResult result))
                 return result;
-            if (string.IsNullOrWhiteSpace(json))
+            if (json == null || (json.Length > 0 && string.IsNullOrWhiteSpace(json)))
                 return NewInputBindingResult.InvalidData;
+
+            // Unity SaveBindingOverridesAsJson() 在无覆盖时返回空字符串，代表“全部恢复默认”。
+            if (json.Length == 0)
+            {
+                runtimeAsset.RemoveAllBindingOverrides();
+                InvokeSafely(BindingsChanged);
+                return NewInputBindingResult.Success;
+            }
 
             string backup = null;
             try
@@ -742,8 +769,11 @@ namespace FinkFramework.Runtime.Input.InputSystem
                     .OnCancel(HandleRebindCanceled)
                     .OnComplete(HandleRebindCompleted);
 
-                if (!string.IsNullOrWhiteSpace(rebindOptions.CancelControlPath))
-                    operation.WithCancelingThrough(rebindOptions.CancelControlPath);
+                // 显式传 null 可关闭 Unity 对非 Button 动作默认附加的 Escape 取消绑定。
+                operation.WithCancelingThrough(
+                    string.IsNullOrWhiteSpace(rebindOptions.CancelControlPath)
+                        ? null
+                        : rebindOptions.CancelControlPath);
 
                 foreach (string excludedPath in rebindOptions.ExcludedControlPaths)
                 {
@@ -783,7 +813,11 @@ namespace FinkFramework.Runtime.Input.InputSystem
                     out NewInputConflictInfo conflict))
             {
                 currentConflict = conflict;
-                sessionConflict ??= conflict;
+                if (!sessionConflict.HasValue)
+                {
+                    sessionConflict = conflict;
+                    sessionConflictPath = currentAppliedPath;
+                }
                 if (rebindOptions.ConflictMode == InputConflictMode.Strict)
                 {
                     currentApplyResult = NewInputBindingResult.Conflict;
@@ -832,13 +866,20 @@ namespace FinkFramework.Runtime.Input.InputSystem
                 sessionConflict.HasValue
                     ? NewInputBindingResult.SuccessWithConflict
                     : NewInputBindingResult.Success,
-                appliedPath,
+                sessionConflict.HasValue && !string.IsNullOrEmpty(sessionConflictPath)
+                    ? sessionConflictPath
+                    : appliedPath,
                 sessionConflict);
         }
 
         private void HandleRebindCanceled(RebindingOperation operation)
         {
-            bool timedOut = !cancelRequested && InputState.currentTime >= rebindDeadline - 0.01d;
+            // 与 Input System 内部超时判定保持一致（严格大于 startTime + timeout），避免最后 10ms 内按取消键误报 TimedOut。
+            bool timedOut = !cancelRequested
+                            && (operation != null
+                                ? operation.timeout > 0f
+                                  && InputState.currentTime - operation.startTime > operation.timeout
+                                : InputState.currentTime > rebindDeadline);
             DisposeRebindOperation(operation);
             FinishRebind(
                 timedOut ? NewInputBindingResult.TimedOut : NewInputBindingResult.Cancelled,
@@ -891,15 +932,19 @@ namespace FinkFramework.Runtime.Input.InputSystem
 
         private void SuspendActionsForRebind()
         {
-            actionMapsToRestore.Clear();
+            actionsToRestore.Clear();
             targetActionWasEnabled = false;
 
             if (rebindOptions.DisableAllActionMaps)
             {
+                // 按 Action 粒度记录已启用动作，避免恢复时意外启用同一 Map 中原本关闭的其他动作。
                 foreach (InputActionMap map in runtimeAsset.actionMaps)
                 {
-                    if (map.enabled)
-                        actionMapsToRestore.Add(map.id);
+                    foreach (InputAction action in map.actions)
+                    {
+                        if (action.enabled)
+                            actionsToRestore.Add(action.id);
+                    }
                 }
 
                 runtimeAsset.Disable();
@@ -917,15 +962,15 @@ namespace FinkFramework.Runtime.Input.InputSystem
 
             if (rebindOptions.DisableAllActionMaps)
             {
-                foreach (Guid mapId in actionMapsToRestore)
-                    runtimeAsset.FindActionMap(mapId)?.Enable();
+                foreach (Guid actionId in actionsToRestore)
+                    runtimeAsset.FindAction(actionId)?.Enable();
             }
             else if (targetActionWasEnabled && rebindAction != null)
             {
                 rebindAction.Enable();
             }
 
-            actionMapsToRestore.Clear();
+            actionsToRestore.Clear();
             targetActionWasEnabled = false;
         }
 
@@ -1051,7 +1096,7 @@ namespace FinkFramework.Runtime.Input.InputSystem
                                 action,
                                 index,
                                 binding.effectivePath,
-                                NewInputConflictScope.Asset,
+                                NewInputConflictScope.ActionMap,
                                 true,
                                 out _))
                             return true;
@@ -1067,21 +1112,44 @@ namespace FinkFramework.Runtime.Input.InputSystem
             if (string.IsNullOrWhiteSpace(first) || string.IsNullOrWhiteSpace(second))
                 return true;
 
-            string[] firstGroups = first.Split(InputBinding.Separator);
-            string[] secondGroups = second.Split(InputBinding.Separator);
-            foreach (string firstGroup in firstGroups)
+            ReadOnlySpan<char> firstSpan = first.AsSpan();
+            bool hasFirstGroup = false;
+            int firstStart = 0;
+            while (firstStart <= firstSpan.Length)
             {
-                foreach (string secondGroup in secondGroups)
+                int firstSep = firstSpan.Slice(firstStart).IndexOf(InputBinding.Separator);
+                ReadOnlySpan<char> firstPart = (firstSep < 0
+                    ? firstSpan.Slice(firstStart)
+                    : firstSpan.Slice(firstStart, firstSep)).Trim();
+
+                if (!firstPart.IsEmpty)
                 {
-                    if (string.Equals(
-                            firstGroup.Trim(),
-                            secondGroup.Trim(),
-                            StringComparison.OrdinalIgnoreCase))
-                        return true;
+                    hasFirstGroup = true;
+                    ReadOnlySpan<char> secondSpan = second.AsSpan();
+                    int secondStart = 0;
+                    while (secondStart <= secondSpan.Length)
+                    {
+                        int secondSep = secondSpan.Slice(secondStart).IndexOf(InputBinding.Separator);
+                        ReadOnlySpan<char> secondPart = (secondSep < 0
+                            ? secondSpan.Slice(secondStart)
+                            : secondSpan.Slice(secondStart, secondSep)).Trim();
+
+                        if (!secondPart.IsEmpty && firstPart.Equals(secondPart, StringComparison.OrdinalIgnoreCase))
+                            return true;
+
+                        if (secondSep < 0)
+                            break;
+                        secondStart += secondSep + 1;
+                    }
                 }
+
+                if (firstSep < 0)
+                    break;
+                firstStart += firstSep + 1;
             }
 
-            return false;
+            // 全由分隔符和空白组成时视为未限制绑定组，与 IsNullOrWhiteSpace 行为一致。
+            return !hasFirstGroup;
         }
 
         private bool TryResolveBinding(
@@ -1245,9 +1313,82 @@ namespace FinkFramework.Runtime.Input.InputSystem
             }
         }
 
-        private void ForwardActionStarted(InputAction.CallbackContext context) => InvokeSafely(ActionStarted, context);
-        private void ForwardActionPerformed(InputAction.CallbackContext context) => InvokeSafely(ActionPerformed, context);
-        private void ForwardActionCanceled(InputAction.CallbackContext context) => InvokeSafely(ActionCanceled, context);
+        private void ForwardActionStarted(InputAction.CallbackContext context) => actionStartedChannel.Invoke(context);
+        private void ForwardActionPerformed(InputAction.CallbackContext context) => actionPerformedChannel.Invoke(context);
+        private void ForwardActionCanceled(InputAction.CallbackContext context) => actionCanceledChannel.Invoke(context);
+
+        private sealed class CallbackChannel<T>
+        {
+            private readonly List<Action<T>> listeners = new();
+            private readonly List<Action<T>> snapshot = new();
+            private bool isDispatching;
+
+            public void Add(Action<T> handler)
+            {
+                if (handler != null)
+                    listeners.Add(handler);
+            }
+
+            public void Remove(Action<T> handler)
+            {
+                if (handler == null)
+                    return;
+
+                for (int i = listeners.Count - 1; i >= 0; i--)
+                {
+                    if (Equals(listeners[i], handler))
+                    {
+                        listeners.RemoveAt(i);
+                        break;
+                    }
+                }
+            }
+
+            public void Invoke(T value)
+            {
+                if (listeners.Count == 0)
+                    return;
+
+                List<Action<T>> targets;
+                if (isDispatching)
+                {
+                    targets = new List<Action<T>>(listeners);
+                }
+                else
+                {
+                    snapshot.Clear();
+                    snapshot.AddRange(listeners);
+                    targets = snapshot;
+                }
+
+                bool outerDispatch = !isDispatching;
+                if (outerDispatch)
+                    isDispatching = true;
+
+                try
+                {
+                    for (int i = 0; i < targets.Count; i++)
+                    {
+                        try
+                        {
+                            targets[i]?.Invoke(value);
+                        }
+                        catch (Exception exception)
+                        {
+                            Debug.LogException(exception);
+                        }
+                    }
+                }
+                finally
+                {
+                    if (outerDispatch)
+                    {
+                        snapshot.Clear();
+                        isDispatching = false;
+                    }
+                }
+            }
+        }
 
         private void ReleaseRuntimeAsset()
         {
@@ -1305,7 +1446,7 @@ namespace FinkFramework.Runtime.Input.InputSystem
             rebindCallback = null;
             requestedBindingId = Guid.Empty;
             rebindBindingIndices.Clear();
-            actionMapsToRestore.Clear();
+            actionsToRestore.Clear();
             rebindStep = 0;
             targetActionWasEnabled = false;
             cancelRequested = false;
@@ -1314,6 +1455,7 @@ namespace FinkFramework.Runtime.Input.InputSystem
             currentApplyResult = NewInputBindingResult.Failed;
             currentConflict = null;
             sessionConflict = null;
+            sessionConflictPath = null;
             currentAppliedPath = string.Empty;
         }
 

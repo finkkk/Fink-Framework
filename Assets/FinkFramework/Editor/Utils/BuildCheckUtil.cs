@@ -52,13 +52,13 @@ namespace FinkFramework.Editor.Utils
 
         private static void ScanCsFiles()
         {
-            string[] scriptGuids = AssetDatabase.FindAssets("t:Script");
+            string[] scriptGuids = AssetDatabase.FindAssets("t:Script", new[] { "Assets" });
 
             foreach (var guid in scriptGuids)
             {
                 string path = AssetDatabase.GUIDToAssetPath(guid);
 
-                if (IsIgnored(path)) 
+                if (IsIgnored(path) || !File.Exists(path)) 
                     continue;
 
                 string text = File.ReadAllText(path);

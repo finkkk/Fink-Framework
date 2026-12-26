@@ -16,10 +16,46 @@ namespace FinkFramework.Runtime.Localization
         [SerializeField] private List<LocalizationAssetEntry> entries =
             new List<LocalizationAssetEntry>();
 
+        [NonSerialized] private Dictionary<string, LocalizationAssetEntry> entryIndex;
+        [NonSerialized] private int indexedVersion;
+        [NonSerialized] private int indexedCount;
+        [NonSerialized] private int contentVersion;
+
         /// <summary>
         /// 资源本地化条目。
         /// </summary>
         public IReadOnlyList<LocalizationAssetEntry> Entries => entries;
+
+        private void OnValidate() => InvalidateIndex();
+
+        internal void InvalidateIndex()
+        {
+            contentVersion++;
+            entryIndex = null;
+        }
+
+        private void EnsureEntryIndex()
+        {
+            int count = entries?.Count ?? 0;
+            if (entryIndex != null && indexedVersion == contentVersion && indexedCount == count)
+                return;
+
+            var index = new Dictionary<string, LocalizationAssetEntry>(StringComparer.OrdinalIgnoreCase);
+            if (entries != null)
+            {
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    LocalizationAssetEntry entry = entries[i];
+                    if (entry == null || string.IsNullOrWhiteSpace(entry.Key))
+                        continue;
+                    index.TryAdd(entry.Key.Trim(), entry);
+                }
+            }
+
+            entryIndex = index;
+            indexedVersion = contentVersion;
+            indexedCount = count;
+        }
 
         /// <summary>
         /// 根据 Key 查找资源条目。
@@ -30,11 +66,16 @@ namespace FinkFramework.Runtime.Localization
                 return null;
 
             string normalizedKey = key.Trim();
-            foreach (var entry in entries)
+            EnsureEntryIndex();
+            if (entryIndex.TryGetValue(normalizedKey, out LocalizationAssetEntry indexed))
             {
-                if (entry != null
-                    && string.Equals(entry.Key?.Trim(), normalizedKey, StringComparison.OrdinalIgnoreCase))
-                    return entry;
+                // 兼容外部通过 SetKey 直接修改条目后索引未刷新的情况。
+                if (string.Equals(indexed.Key?.Trim(), normalizedKey, StringComparison.OrdinalIgnoreCase))
+                    return indexed;
+                InvalidateIndex();
+                EnsureEntryIndex();
+                if (entryIndex.TryGetValue(normalizedKey, out indexed))
+                    return indexed;
             }
 
             return null;
@@ -79,6 +120,7 @@ namespace FinkFramework.Runtime.Localization
 
             var entry = new LocalizationAssetEntry();
             entries.Add(entry);
+            InvalidateIndex();
             return entry;
         }
 
@@ -87,7 +129,8 @@ namespace FinkFramework.Runtime.Localization
         /// </summary>
         public void RemoveEntry(LocalizationAssetEntry entry)
         {
-            entries?.Remove(entry);
+            if (entries?.Remove(entry) == true)
+                InvalidateIndex();
         }
 
         /// <summary>

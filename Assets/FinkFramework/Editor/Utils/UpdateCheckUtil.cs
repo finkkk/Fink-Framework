@@ -5,7 +5,7 @@ using System.Threading.Tasks;
 using FinkFramework.Runtime.Environments;
 using FinkFramework.Runtime.Settings.Loaders;
 using FinkFramework.Runtime.Utils;
-using Unity.Plastic.Newtonsoft.Json.Linq;
+using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
 
@@ -113,9 +113,6 @@ namespace FinkFramework.Editor.Utils
                             out DateTime lastTime) &&
                         (DateTime.Now - lastTime).TotalDays < settings.UpdateCheckIntervalDays)
                         return;
-
-                    // 自动检查才更新 lastCheck
-                    EditorPrefs.SetString(LastCheckKey, DateTime.Now.ToString(CultureInfo.InvariantCulture));
                 }
                 
                 if (isManual)
@@ -128,6 +125,10 @@ namespace FinkFramework.Editor.Utils
                 // GitHub 返回 Release 元数据，版本号位于 tag_name，例如 v0.3.9。
                 string json = await Client.GetStringAsync(VersionUrl);
                 var data = JObject.Parse(json);
+
+                // 请求与解析成功后才记录本次自动检查时间，避免离线/超时导致整个周期内不再检查。
+                if (!isManual)
+                    EditorPrefs.SetString(LastCheckKey, DateTime.Now.ToString(CultureInfo.InvariantCulture));
 
                 string latestVersion = NormalizeVersion(data["tag_name"]?.ToString());
                 string releaseUrl = data["html_url"]?.ToString() ?? ReleasesUrl;
@@ -217,10 +218,10 @@ namespace FinkFramework.Editor.Utils
                 if (_forceUpdateQueued)
                 {
                     _forceUpdateQueued = false;
+                    _manualCheckQueued = false;
                     EditorApplication.delayCall += ForceUpdateLatest;
                 }
-
-                if (_manualCheckQueued)
+                else if (_manualCheckQueued)
                 {
                     _manualCheckQueued = false;
                     // 不在当前 async continuation 中递归启动，避免状态切换与 Editor GUI 事件交错。
@@ -260,7 +261,13 @@ namespace FinkFramework.Editor.Utils
                     .TrimStart('.', '-', '_');
 
                 if (string.Equals(NormalizeVersion(assetVersion), expectedVersion, StringComparison.OrdinalIgnoreCase))
-                    return asset["browser_download_url"]?.ToString();
+                {
+                    string candidateUrl = asset["browser_download_url"]?.ToString();
+                    return Uri.TryCreate(candidateUrl, UriKind.Absolute, out Uri parsedUri)
+                           && string.Equals(parsedUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+                        ? candidateUrl
+                        : null;
+                }
             }
             return null;
         }

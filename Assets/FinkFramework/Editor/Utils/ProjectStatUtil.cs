@@ -1,4 +1,5 @@
 #if UNITY_EDITOR
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -248,24 +249,23 @@ namespace FinkFramework.Editor.Utils
 
             sb.AppendLine(FormatSectionTitle("代码统计", useRichText));
 
-            string codeRoot = options.onlyTargetScriptFolder
+            string codeRoot = options.onlyTargetScriptFolder && !string.IsNullOrWhiteSpace(options.scriptFolderPath)
                 ? Path.Combine(Application.dataPath, options.scriptFolderPath)
                 : Application.dataPath;
 
+            string normalizedRoot = codeRoot.Replace('\\', '/').TrimEnd('/') + "/";
             int csLines = 0;
             int shaderLines = 0;
 
             foreach (var file in allFiles)
             {
-                var normalizedFile = PathUtil.NormalizePath(file);
-                var normalizedRoot = PathUtil.NormalizePath(codeRoot);
-
-                if (!normalizedFile.StartsWith(normalizedRoot))
+                string normalizedFile = file.Replace('\\', '/');
+                if (!normalizedFile.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase))
                     continue;
 
-                if (file.EndsWith(".cs"))
+                if (file.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
                     csLines += File.ReadLines(file).Count();
-                else if (options.countShader && file.EndsWith(".shader"))
+                else if (options.countShader && file.EndsWith(".shader", StringComparison.OrdinalIgnoreCase))
                     shaderLines += File.ReadLines(file).Count();
             }
 
@@ -298,41 +298,68 @@ namespace FinkFramework.Editor.Utils
 
             sb.AppendLine(FormatSectionTitle("资产统计", useRichText));
 
+            int matCount = 0;
+            int modelCount = 0;
+            int audioCount = 0;
+            int prefabCount = 0;
+            int sceneCount = 0;
+            int textureCount = 0;
+            int abCount = 0;
+            string normalizedDataPath = options.countAssetBundle
+                ? Application.dataPath.Replace('\\', '/').TrimEnd('/')
+                : null;
+
+            foreach (string file in allFiles)
+            {
+                if (file.EndsWith(".meta", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                string ext = Path.GetExtension(file);
+                if (options.countMaterial && ext.Equals(".mat", StringComparison.OrdinalIgnoreCase))
+                    matCount++;
+                else if (options.countModel && (ext.Equals(".fbx", StringComparison.OrdinalIgnoreCase) || ext.Equals(".obj", StringComparison.OrdinalIgnoreCase) || ext.Equals(".glb", StringComparison.OrdinalIgnoreCase)))
+                    modelCount++;
+                else if (options.countAudio && (ext.Equals(".wav", StringComparison.OrdinalIgnoreCase) || ext.Equals(".mp3", StringComparison.OrdinalIgnoreCase) || ext.Equals(".ogg", StringComparison.OrdinalIgnoreCase)))
+                    audioCount++;
+                else if (options.countPrefab && ext.Equals(".prefab", StringComparison.OrdinalIgnoreCase))
+                    prefabCount++;
+                else if (options.countScene && ext.Equals(".unity", StringComparison.OrdinalIgnoreCase))
+                    sceneCount++;
+                else if (options.countTexture && (ext.Equals(".png", StringComparison.OrdinalIgnoreCase) || ext.Equals(".jpg", StringComparison.OrdinalIgnoreCase) || ext.Equals(".jpeg", StringComparison.OrdinalIgnoreCase) || ext.Equals(".tga", StringComparison.OrdinalIgnoreCase) || ext.Equals(".psd", StringComparison.OrdinalIgnoreCase) || ext.Equals(".exr", StringComparison.OrdinalIgnoreCase) || ext.Equals(".hdr", StringComparison.OrdinalIgnoreCase)))
+                    textureCount++;
+
+                if (options.countAssetBundle)
+                {
+                    string normalizedFile = file.Replace('\\', '/');
+                    if (normalizedFile.StartsWith(normalizedDataPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        string assetPath = "Assets" + normalizedFile.Substring(normalizedDataPath.Length);
+                        var importer = AssetImporter.GetAtPath(assetPath);
+                        if (importer && !string.IsNullOrEmpty(importer.assetBundleName))
+                            abCount++;
+                    }
+                }
+            }
+
             if (options.countMaterial)
-                AppendStatLine(sb, "材质", allFiles.Count(f => f.EndsWith(".mat")), useRichText);
-
+                AppendStatLine(sb, "材质", matCount, useRichText);
             if (options.countModel)
-                AppendStatLine(sb, "模型", allFiles.Count(f => f.EndsWith(".fbx") || f.EndsWith(".obj") || f.EndsWith(".glb")), useRichText);
-
+                AppendStatLine(sb, "模型", modelCount, useRichText);
             if (options.countAudio)
-                AppendStatLine(sb, "音频", allFiles.Count(f => f.EndsWith(".wav") || f.EndsWith(".mp3") || f.EndsWith(".ogg")), useRichText);
-
+                AppendStatLine(sb, "音频", audioCount, useRichText);
             if (options.countPrefab)
-                AppendStatLine(sb, "Prefab", allFiles.Count(f => f.EndsWith(".prefab")), useRichText);
-
+                AppendStatLine(sb, "Prefab", prefabCount, useRichText);
             if (options.countScene)
-                AppendStatLine(sb, "场景", allFiles.Count(f => f.EndsWith(".unity")), useRichText);
-            
-            if (options.countTexture) 
-                AppendStatLine(sb, "图片/纹理", allFiles.Count(f => f.EndsWith(".png") || f.EndsWith(".jpg") || f.EndsWith(".jpeg") || f.EndsWith(".tga") || f.EndsWith(".psd") || f.EndsWith(".exr") || f.EndsWith(".hdr")), useRichText);
-            
+                AppendStatLine(sb, "场景", sceneCount, useRichText);
+            if (options.countTexture)
+                AppendStatLine(sb, "图片/纹理", textureCount, useRichText);
             if (options.countAddressables)
             {
                 string[] guids = AssetDatabase.FindAssets("t:AddressableAssetGroup");
                 AppendStatLine(sb, "Addressables 组", guids.Length, useRichText);
             }
-
             if (options.countAssetBundle)
-            {
-                int abCount = allFiles.Count(f =>
-                {
-                    string assetPath = "Assets" + PathUtil.NormalizePath(f).Replace(PathUtil.NormalizePath(Application.dataPath), "");
-                    var importer = AssetImporter.GetAtPath(assetPath);
-                    return importer && !string.IsNullOrEmpty(importer.assetBundleName);
-                });
-
                 AppendStatLine(sb, "AssetBundle 资源", abCount, useRichText);
-            }
 
             sb.AppendLine();
         }
@@ -408,11 +435,15 @@ namespace FinkFramework.Editor.Utils
         {
             var sb = new StringBuilder();
             files.Sort(System.StringComparer.Ordinal);
+            string normalizedDataPath = Application.dataPath.Replace('\\', '/').TrimEnd('/');
             foreach (var file in files)
             {
                 if (options.addFilePathHeader)
                 {
-                    var assetPath = "Assets" + file.Replace(Application.dataPath, "").Replace("\\", "/");
+                    string normalizedFile = file.Replace('\\', '/');
+                    string assetPath = normalizedFile.StartsWith(normalizedDataPath, StringComparison.OrdinalIgnoreCase)
+                        ? "Assets" + normalizedFile.Substring(normalizedDataPath.Length)
+                        : normalizedFile;
                     sb.AppendLine("====================================");
                     sb.AppendLine($"文件: {assetPath}");
                     sb.AppendLine("====================================");
@@ -423,7 +454,7 @@ namespace FinkFramework.Editor.Utils
                 sb.AppendLine();
                 sb.AppendLine();
             }
-            Directory.CreateDirectory(Path.GetDirectoryName(outputPath) ?? string.Empty);
+            PathUtil.EnsureDirectory(outputPath);
             File.WriteAllText(outputPath, sb.ToString(), new UTF8Encoding(false));
         }
         

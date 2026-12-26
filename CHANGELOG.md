@@ -4,6 +4,22 @@
 
 ---
 
+### v1.2.0 <span style="font-size:0.8em; color:gray; font-weight:normal;">— 2026-12-27</span>
+
+全框架深度稳定性加固、安全升级与性能优化
+
+- 存档与加密系统升级：AES 加密升级为 v2 信封格式（随机 Salt + 随机 IV + 10,000 次 PBKDF2 + HMAC-SHA256 完整性校验，完整兼容只读解码旧版 v1 密文）；存档读写支持主线程快照密码/数据、后台线程执行 GZip 压缩与 AES 加解密，流式读取 FSV1 文件头避免大存档整包加载与校验，`DataUtil` 使用 `[ThreadStatic]` `JsonSerializer` 保障并发反序列化线程安全；修复目标锁键不一致、历史回档并发/路径、备份轮转早于原子替换及 `AutoSaveHandle` 释放竞态与 `timeScale == 0` 停摆问题。
+- 资源加载与生命周期加固：`ResManager` 缓存键改为无字符串拼接的 `ResCacheKey`，新增 `SetPinned` / `IsPinned` / `ClearGeneration` 机制并默认在 `ClearDic(includePinned: false)` 中保留常驻资源（音频内置 Mixer 与活跃 BGM 自动锁定，不再被切场景误卸载）；修复 `http`/`https` 协议头剥离、`file:///` 前导斜杠、协议别名缓存分裂、`ABProvider` 依赖计数膨胀与 `.Preserve()` 缺失、`AddressablesProvider` 句柄回滚与校验，以及 `WebProvider`/`FileProvider` 的 `streamAudio` 时机与 WAV 块解析。
+- 核心基础服务修复与零分配优化：`TimerManager` 改用真实经过时间扣减、版本代次校验与独立快照，修复回调内移除/重置导致的死循环与计时漂移；`MonoManager`、`EventManager`、`NewInputManager` 全面改为可复用快照通道并支持重入保护，消除高频 `GetInvocationList()` 分配；`EventAutoBinder` 修复多事件共享 `hasImmediateBound` 漏绑与退出复活单例；`GameObjectPool` 升级为 `LinkedList` + 索引映射实现 O(1) 取出/回收/LRU；`AudioManager` 新增无参 `PauseMusic()` / `ResumeMusic()` 并修复音源父节点与跨场景异步释放；`ScenesManager`、`GizmosDrawer`、`LogUtil`、`LogUI`、`MathUtil`、`TextsUtil`、`ParseUtil`、`PathUtil` 同步补齐边界防护与关闭 Domain Reload 重置。
+- UI 系统稳定与提速：拆分 `UIInteractionController` 转场锁与模态计数，修复取消转场导致面板永久不可点击、打开完成前聚焦失败、重入关闭破坏状态机及 `UIRuntimeRootUrpAdapter` Overlay 相机空引用；`UIInputRouter` 正确隔离新旧输入后端并节流缓存 `EventSystem`；`BasePanel` 将 17 次组件树遍历合并为单次遍历；`UITransitionCoordinator` 合并进入/退出过渡执行逻辑；`UISafeArea` 补齐 `Clamp01` 与运行时 `edges` 变更监听；`UIRuntimeDebuggerWindow` 修复 `Hidden` 面板关闭按钮状态与操作后即时刷新。
+- 输入系统修复与对齐：修正 `ENABLE_INPUT_SYSTEM` 宏在 `.asmdef` 中被包存在性误覆盖的问题（改用 `HAS_INPUT_SYSTEM_PACKAGE`）；`NewInputManager` 支持空 JSON 覆盖导入、默认克隆 `PlayerInput` 运行时资产、修正非 Button 动作 `Escape` 取消、`ActionMap` 冲突作用域、最后 10ms 取消不再误报超时及零分配 `BindingGroupsOverlap`；`LegacyInputManager` 改用脏标记快照消除每帧 `ToArray()`、修复互换键位加载冲突并补齐 `LegacyInputBinding.IsValid` 枚举合法性校验；统一 `LegacyInputBinding` 命名空间为 `FinkFramework.Runtime.Input.LegacyInput`。
+- 数据管线与本地化完善：修复 `DataParseTool` 篡改 `string` 列标点/冒号、遗漏 `uint`/`ulong` 及 `Vector2`/`Vector4` 解析错误；修复 `JsonNetUtility` 程序集扫描与排序、`DataFilesUtil` 清单扩展名与大小写键冲突、`DataExportTool` 严格错误拦截并按表缓存 `FieldInfo[]`；`DataGenTool` 改为无 BOM UTF-8 且移除生成时间戳（内容未变不写盘避免无意义重编译）；`DataCleanTool` 仅清空目录内容保留目录 `.meta`/GUID；本地化系统修复共享任务取消耦合与语言切换回写、`LocalizationPlaceholderValidator` / `LocalizationFormatter` 括号转义对齐、`LocalizationDatabase` / `LocalizationAssetTable` 查表索引优化及多项编辑器 Bug。
+- 编辑器工具与工程一致性加固：修复 `FrameworkPackageUpdater` 回调包名比对失效、`DownloadProgressWindow`/`UpdateCheckUtil` 校验与依赖问题、`ProjectStatUtil` 单遍统计与路径匹配、`DataBuildCheckUtil`/`BuildCheckUtil` 误报、`DataToolWindow` 纹理泄漏、`FFEditorStyles` 样式缓存与双皮肤适配、`SettingsAssetEditorUtility` 批量保存及多个配置页/窗口高频 `OnGUI` 缓存；统一 `AssetBundleBackendSettingsAsset.asset` 与 `AddressablesBackendSettingsAsset.asset` 命名并更新 `OverviewProvider` 与过期注释。
+
+PS: 少量行为与迁移说明：① `LegacyInputBinding` 命名空间已统一调整为 `FinkFramework.Runtime.Input.LegacyInput`；② 若旧工程已生成 `AssetBundleBackendSettings.asset` 或 `AddressablesBackendSettings.asset`，请连同 `.meta` 补齐 `Asset` 后缀；③ `NewInputManager.Initialize(PlayerInput)` 默认 `cloneActions = true`，避免误改源 `.inputactions` 资产；④ `ResManager.ClearDic` / `ClearDicAsync` 新增可选参数 `includePinned = false`（默认保留常驻锁定资源）；⑤ 新写入的加密数据使用 AES v2 格式，旧版 v1 数据仍可正常读取。
+
+---
+
 ### v1.1.6 <span style="font-size:0.8em; color:gray; font-weight:normal;">— 2026-11-16</span>
 
 音频系统完善与模块配置拆分

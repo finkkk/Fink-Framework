@@ -109,7 +109,8 @@ namespace FinkFramework.Editor.Modules.Data
                 case Stage.Exported:
                     break;
                 default:
-                    throw new ArgumentOutOfRangeException();
+                    ClearTransientState();
+                    break;
             }
         }
 

@@ -86,7 +86,6 @@ namespace FinkFramework.Editor.Modules.Localization.UI
             if (!string.IsNullOrEmpty(assetValidationMessage))
             {
                 EditorGUILayout.HelpBox(assetValidationMessage, MessageType.Error);
-                assetValidationMessage = null;
             }
 
             DrawAssetTable();

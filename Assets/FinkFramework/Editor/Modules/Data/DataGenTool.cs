@@ -233,6 +233,10 @@ namespace FinkFramework.Editor.Modules.Data
             {
                 if (string.IsNullOrEmpty(fieldNames[i])) continue;
                 string desc = string.IsNullOrEmpty(fieldDescs[i]) ? fieldNames[i] : fieldDescs[i];
+                desc = (System.Security.SecurityElement.Escape(desc) ?? string.Empty)
+                    .Replace("\r\n", " ")
+                    .Replace("\r", " ")
+                    .Replace("\n", " ");
                 fieldBuilder.AppendLine($"        /// <summary>{desc}</summary>");
                 fieldBuilder.AppendLine($"        public {fieldTypes[i]} {fieldNames[i]};");
                 fieldBuilder.AppendLine();
@@ -253,7 +257,6 @@ namespace FinkFramework.Editor.Modules.Data
             string usings = CollectRequiredUsings(fieldTypes);
             // ---------- 替换模板变量 ----------
             string? code = template?.Replace("{Usings}", usings)
-                .Replace("{DateTime}", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"))
                 .Replace("{SourceFile}", Path.GetFileName(excelPath))
                 .Replace("{Namespace}", namespaceSuffix)
                 .Replace("{ClassName}", className)
@@ -261,11 +264,11 @@ namespace FinkFramework.Editor.Modules.Data
 
             // ---------- 输出到目标路径 ----------
             string classOutputDir = GetClassOutputDir(excelPath);
-            Directory.CreateDirectory(classOutputDir); 
+            Directory.CreateDirectory(classOutputDir);
             string outputPath = Path.Combine(classOutputDir, $"{className}.cs");
             code = DataGenerationManifestTool.AddGeneratedFileMarker(
                 TextsUtil.NormalizeLineEndings(code ?? string.Empty));
-            File.WriteAllText(outputPath, code, Encoding.UTF8);
+            WriteUtf8NoBomIfChanged(outputPath, code);
         }
 
         #endregion
@@ -299,7 +302,6 @@ namespace FinkFramework.Editor.Modules.Data
             
             // ---------- 3. 替换模板变量 ----------
             string? containerCode = templateAsset?.text
-                .Replace("{DateTime}", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"))
                 .Replace("{SourceFile}", Path.GetFileName(excelPath))
                 .Replace("{Namespace}", namespaceSuffix)
                 .Replace("{ClassName}", className);
@@ -308,7 +310,7 @@ namespace FinkFramework.Editor.Modules.Data
             string containerPath = Path.Combine(classOutputDir, $"{className}Container.cs");
             containerCode = DataGenerationManifestTool.AddGeneratedFileMarker(
                 TextsUtil.NormalizeLineEndings(containerCode ?? string.Empty));
-            File.WriteAllText(containerPath, containerCode, Encoding.UTF8);
+            WriteUtf8NoBomIfChanged(containerPath, containerCode);
         }
 
         #endregion
@@ -349,7 +351,12 @@ namespace FinkFramework.Editor.Modules.Data
                 // 拆泛型 List<T>, Dictionary<K,V>
                 if (typeName.StartsWith("List<") || typeName.StartsWith("Dictionary<"))
                 {
-                    var inner = DataUtil.SplitGenericArgs(typeName.Substring(typeName.IndexOf('<') + 1).TrimEnd('>'));
+                    int firstAngle = typeName.IndexOf('<');
+                    int lastAngle = typeName.LastIndexOf('>');
+                    if (firstAngle < 0 || lastAngle <= firstAngle)
+                        return;
+
+                    var inner = DataUtil.SplitGenericArgs(typeName.Substring(firstAngle + 1, lastAngle - firstAngle - 1));
 
                     foreach (var var in inner) CollectNamespaceRecursive(var.Trim(), namespaces);
 
@@ -380,7 +387,7 @@ namespace FinkFramework.Editor.Modules.Data
         {
             return type switch
             {
-                "int" or "float" or "double" or "bool" or "string" or "long" or "short" or "byte" or "decimal" or "char" or "DateTime" => true,
+                "int" or "uint" or "float" or "double" or "bool" or "string" or "long" or "ulong" or "short" or "ushort" or "byte" or "sbyte" or "decimal" or "char" or "DateTime" => true,
                 _ => false
             };
         }
@@ -410,6 +417,21 @@ namespace FinkFramework.Editor.Modules.Data
         /// <summary>
         /// 获取数据代码输出路径
         /// </summary>
+        private static readonly UTF8Encoding Utf8NoBom = new(false);
+
+        private static void WriteUtf8NoBomIfChanged(string path, string content)
+        {
+            byte[] nextBytes = Utf8NoBom.GetBytes(content);
+            if (File.Exists(path))
+            {
+                byte[] existingBytes = File.ReadAllBytes(path);
+                if (existingBytes.AsSpan().SequenceEqual(nextBytes))
+                    return;
+            }
+
+            File.WriteAllBytes(path, nextBytes);
+        }
+
         private static string GetClassOutputDir(string excelPath)
         {
             return Path.Combine(CLASS_ROOT, GetRelativePath(excelPath));

@@ -33,9 +33,7 @@ namespace FinkFramework.Editor.Modules.Data
                 }
                 if (Directory.Exists(persistentPath))
                     ClearDirectory(persistentPath);
-#if UNITY_EDITOR
                 ClearStreamingExports(streamingPath);
-#endif
                 AssetDatabase.Refresh();
                 return true;
             }
@@ -65,8 +63,11 @@ namespace FinkFramework.Editor.Modules.Data
 
         private static void ClearDirectory(string path)
         {
-            Directory.Delete(path, true);
-            Directory.CreateDirectory(path);
+            // 仅清空目录内容而保留目录本身，避免删除 Assets 目录下的 .meta 文件并改变 GUID。
+            foreach (string file in Directory.GetFiles(path))
+                File.Delete(file);
+            foreach (string dir in Directory.GetDirectories(path))
+                Directory.Delete(dir, true);
             LogUtil.Success("DataCleanTool", $"已清空目录: {path}");
         }
     }

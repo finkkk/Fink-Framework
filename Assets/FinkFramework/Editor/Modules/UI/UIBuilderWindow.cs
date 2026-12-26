@@ -55,6 +55,37 @@ namespace FinkFramework.Editor.Modules.UI
         [SerializeField] private bool initialSizeConfigured;
         private bool initialResizeScheduled;
         private float measuredContentHeight;
+        private GlobalSettingsAsset cachedGlobalSettings;
+        private UISettingsAsset cachedUISettings;
+        private ResourceBackendSettingsAsset cachedBackendSettings;
+
+        private void RefreshSettingsCache()
+        {
+            cachedGlobalSettings = GlobalSettingsEditorLoader.LoadOrCreate();
+            cachedUISettings = cachedGlobalSettings ? cachedGlobalSettings.UISettings : null;
+            cachedBackendSettings = cachedGlobalSettings ? cachedGlobalSettings.ResourceBackendSettings : null;
+        }
+
+        private GlobalSettingsAsset GetGlobalSettings()
+        {
+            if (!cachedGlobalSettings)
+                RefreshSettingsCache();
+            return cachedGlobalSettings;
+        }
+
+        private UISettingsAsset GetUISettings()
+        {
+            if (!cachedUISettings)
+                RefreshSettingsCache();
+            return cachedUISettings;
+        }
+
+        private ResourceBackendSettingsAsset GetBackendSettings()
+        {
+            if (!cachedBackendSettings)
+                RefreshSettingsCache();
+            return cachedBackendSettings;
+        }
 
         /// <summary>
         /// 在 Unity 完成 EditorWindow 实例化后初始化依赖项目资源的默认值。
@@ -79,6 +110,7 @@ namespace FinkFramework.Editor.Modules.UI
 
         private void OnFocus()
         {
+            RefreshSettingsCache();
             if (followUISettings || !outputPathsInitialized)
                 TrySyncConfiguredPaths(out _);
         }
@@ -95,6 +127,9 @@ namespace FinkFramework.Editor.Modules.UI
         #region 编辑器面板绘制
         private void OnGUI()
         {
+            if (Event.current == null || Event.current.type == EventType.Layout || !cachedGlobalSettings)
+                RefreshSettingsCache();
+
             contentScrollPosition = EditorGUILayout.BeginScrollView(
                 contentScrollPosition,
                 GUILayout.ExpandHeight(true));
@@ -237,7 +272,7 @@ namespace FinkFramework.Editor.Modules.UI
                 }
             }
             GUILayout.Space(4f);
-            var settings = UISettingsEditorLoader.LoadOrCreate();
+            var settings = GetUISettings();
             var registration = settings ? CaptureOutputRegistration(settings) : null;
             using (new EditorGUI.DisabledScope(followUISettings))
             {
@@ -273,8 +308,10 @@ namespace FinkFramework.Editor.Modules.UI
                 string safeName = string.IsNullOrWhiteSpace(panelName) ? "面板名称" : panelName.Trim();
                 DrawReadOnlyPath("脚本文件", $"{resolvedScriptPath}/{safeName}.cs");
                 DrawReadOnlyPath("面板预制体", $"{resolvedPrefabPath}/{safeName}.prefab");
-                var settings = UISettingsEditorLoader.LoadOrCreate();
-                if (UISettingsEditorLoader.UsesResources(settings)
+                var settings = GetUISettings();
+                var backend = GetBackendSettings();
+                if (settings && backend
+                    && settings.UsesResources(backend.ResourceBackend)
                     && UISettingsAsset.GetUIPanelResourcesPath(resolvedPrefabPath)
                         != UISettingsAsset.GetUIPanelResourcesPath(settings.UIPanelPrefabOutputRelativePath))
                     EditorGUILayout.HelpBox(
@@ -282,7 +319,7 @@ namespace FinkFramework.Editor.Modules.UI
                         MessageType.Warning);
             }
 
-            var outputSettings = UISettingsEditorLoader.LoadOrCreate();
+            var outputSettings = GetUISettings();
             if (outputSettings)
             {
                 var registration = CaptureOutputRegistration(outputSettings);
@@ -342,8 +379,10 @@ namespace FinkFramework.Editor.Modules.UI
         /// </summary>
         private bool TrySyncConfiguredPaths(out string error)
         {
-            UISettingsAsset settings = UISettingsEditorLoader.LoadOrCreate();
-            if (!settings)
+            UISettingsAsset settings = GetUISettings();
+            GlobalSettingsAsset global = GetGlobalSettings();
+            ResourceBackendSettingsAsset backend = GetBackendSettings();
+            if (!settings || !global || !backend)
             {
                 error = "未找到 UI 配置文件。";
                 return false;
@@ -351,16 +390,16 @@ namespace FinkFramework.Editor.Modules.UI
 
             if (!UISettingsAsset.TryNormalizeUIPanelScriptOutputSuffix(
                     settings.UIPanelScriptOutputSuffix,
-                    GlobalSettingsEditorLoader.LoadOrCreate().ScriptRootDirectory,
+                    global.ScriptRootDirectory,
                     out string scriptOutputSuffix,
                     out error))
                 return false;
 
-            if (!settings.TryGetUIPanelPrefabOutputPath(ResBackendSettingsEditorLoader.LoadOrCreate().ResourceBackend, out string configuredPrefabPath, out error))
+            if (!settings.TryGetUIPanelPrefabOutputPath(backend.ResourceBackend, out string configuredPrefabPath, out error))
                 return false;
 
             scriptPath = UISettingsAsset.GetUIPanelScriptOutputPath(
-                GlobalSettingsEditorLoader.LoadOrCreate().ScriptRootDirectory,
+                global.ScriptRootDirectory,
                 scriptOutputSuffix);
             prefabPath = configuredPrefabPath;
             outputPathsInitialized = true;
@@ -371,7 +410,7 @@ namespace FinkFramework.Editor.Modules.UI
         /// <summary>资源后端由独立资源配置决定，注册参数使用本窗口的快照。</summary>
         private UIPanelBuildRegistration CaptureOutputRegistration(UISettingsAsset settings)
         {
-            var registration = UIPanelBuildRegistration.Capture(settings, ResBackendSettingsEditorLoader.LoadOrCreate());
+            var registration = UIPanelBuildRegistration.Capture(settings, GetBackendSettings());
             if (followUISettings || !registrationInitialized)
             {
                 addressablesGroup = registration.Group;
@@ -390,8 +429,10 @@ namespace FinkFramework.Editor.Modules.UI
             if ((followUISettings || !outputPathsInitialized) && !TrySyncConfiguredPaths(out error))
                 return false;
 
-            var settings = UISettingsEditorLoader.LoadOrCreate();
-            if (!settings)
+            var settings = GetUISettings();
+            var global = GetGlobalSettings();
+            var backend = GetBackendSettings();
+            if (!settings || !global || !backend)
             {
                 error = "未找到 UI 配置文件。";
                 return false;
@@ -402,12 +443,12 @@ namespace FinkFramework.Editor.Modules.UI
                 return false;
             }
             if (!UISettingsAsset.TryNormalizeUIPanelScriptOutputSuffix(
-                    scriptPath, GlobalSettingsEditorLoader.LoadOrCreate().ScriptRootDirectory, out string suffix, out error))
+                    scriptPath, global.ScriptRootDirectory, out string suffix, out error))
                 return false;
-            resolvedScriptPath = UISettingsAsset.GetUIPanelScriptOutputPath(GlobalSettingsEditorLoader.LoadOrCreate().ScriptRootDirectory, suffix);
+            resolvedScriptPath = UISettingsAsset.GetUIPanelScriptOutputPath(global.ScriptRootDirectory, suffix);
 
             string relativePrefabPath;
-            bool valid = UISettingsEditorLoader.UsesResources(settings)
+            bool valid = settings.UsesResources(backend.ResourceBackend)
                 ? UISettingsAsset.TryNormalizeUIPanelPrefabOutputRelativePath(
                     prefabPath, out relativePrefabPath, out error)
                 : UISettingsAsset.TryNormalizeUIPanelExternalPrefabOutputRelativePath(
@@ -791,117 +832,114 @@ namespace FinkFramework.Editor.Modules.UI
                 Directory.CreateDirectory(prefabPath);
                 AssetDatabase.Refresh();
             }
-            // 创建根节点
+            // 创建根节点，全程纳入 try/finally 防止异常把临时对象泄漏进当前场景。
             GameObject root = new GameObject(panelName);
-            RectTransform rect = root.AddComponent<RectTransform>();
-            rect.anchorMin = Vector2.zero;
-            rect.anchorMax = Vector2.one;
-            rect.offsetMin = Vector2.zero;
-            rect.offsetMax = Vector2.zero;
-
-            if (addTransition)
-                root.AddComponent<UICanvasGroupTransition>();
-            
-            // ==========================================================
-            // 1. 创建背景 Background（全屏透明 Image）
-            // ==========================================================
-            GameObject bg = new GameObject("Background", typeof(RectTransform), typeof(Image));
-            bg.transform.SetParent(root.transform, false);
-
-            RectTransform bgRect = bg.GetComponent<RectTransform>();
-            bgRect.anchorMin = Vector2.zero;
-            bgRect.anchorMax = Vector2.one;
-            bgRect.offsetMin = Vector2.zero;
-            bgRect.offsetMax = Vector2.zero;
-
-            // 默认透明但仍拦截射线，避免一个新建页面无意间呈现白色蒙层，
-            // 也避免点击直接穿透到场景或下层 UI。
-            var img = bg.GetComponent<Image>();
-            img.color = Color.clear;
-
-            // 背景参与射线检测，可用于实现点击遮罩关闭等交互。
-            img.raycastTarget = true;
-
-            // ==========================================================
-            // 2. 创建内容 Content（放真实 UI 的地方）
-            // ==========================================================
-            GameObject content = new GameObject("Content", typeof(RectTransform));
-            content.transform.SetParent(root.transform, false);
-
-            RectTransform contentRect = content.GetComponent<RectTransform>();
-            contentRect.anchorMin = Vector2.zero;
-            contentRect.anchorMax = Vector2.one;
-            contentRect.offsetMin = new Vector2(0, 0);
-            contentRect.offsetMax = new Vector2(0, 0);
-            if (addSafeArea)
-                content.AddComponent<UISafeArea>();
-            
-            // ==========================================================
-            // 3. 创建示例 UI 控件（根据用户选择）
-            // ==========================================================
-            Transform parent = content.transform;
-
-            // Content 是全屏容器，由锚点决定自身尺寸；只让 Layout Group 排列子控件。
-            // 不在同一对象添加 ContentSizeFitter，避免它与拉伸锚点、Layout Group 相互争夺尺寸。
-            if (addSlider || addInput || addToggle || addBtn)
-            {
-                var layout = content.AddComponent<VerticalLayoutGroup>();
-                layout.spacing = 15;
-                layout.padding = new RectOffset(0, 0, 20, 0);
-                layout.childAlignment = TextAnchor.UpperCenter;
-                layout.childForceExpandWidth = false;
-                layout.childForceExpandHeight = false;
-            }
-            // 按需实例化控件（全部从预制体生成）
-            if (addBtn)  CreateDemoControl("DemoButton",     useTMP, parent);
-            if (addInput)CreateDemoControl("DemoInput", useTMP, parent);
-            if (addToggle)CreateDemoControl("DemoToggle",   useTMP, parent);
-            if (addSlider)CreateDemoControl("DemoSlider",   useTMP, parent);
-            // ==========================================================
-            // 4. 自动挂载脚本
-            // ==========================================================
-            string fullScriptPath = $"{scriptPath}/{panelName}.cs";
-            
-            MonoScript ms = AssetDatabase.LoadAssetAtPath<MonoScript>(fullScriptPath);
-            Type scriptType = ms != null ? ms.GetClass() : null;
-
-            if (scriptType == null
-                || scriptType.IsAbstract
-                || !typeof(BasePanel).IsAssignableFrom(scriptType))
-            {
-                string error = $"无法挂载 UI 面板脚本：{fullScriptPath}\n\n"
-                               + "请确认脚本已成功编译、类名与文件名一致，并继承自非抽象的 BasePanel。";
-                LogUtil.Error("UIBuilderWindow", error);
-                EditorUtility.DisplayDialog("创建 UI 面板失败", error, "确认");
-                GameObject.DestroyImmediate(root);
-                return;
-            }
-
-            root.AddComponent(scriptType);
-
-            // ==========================================================
-            // 5. 保存 Prefab
-            // ==========================================================
             string fullPrefabPath = $"{prefabPath}/{panelName}.prefab";
-            // === 同名 Prefab 检测 ===
-            if (AssetDatabase.LoadAssetAtPath<GameObject>(fullPrefabPath) != null)
-            {
-                EditorUtility.DisplayDialog(
-                    "预制体已存在",
-                    $"检测到已存在同名 UI 预制体：\n\n{fullPrefabPath}\n\n" +
-                    "请更换面板名称，或手动删除已有预制体后再创建。",
-                    "确认"
-                );
-
-                LogUtil.Warn("UIBuilderWindow",
-                    $"UI 预制体已存在，已中断创建：{fullPrefabPath}");
-
-                GameObject.DestroyImmediate(root);
-                return;
-            }
-            
             try
             {
+                RectTransform rect = root.AddComponent<RectTransform>();
+                rect.anchorMin = Vector2.zero;
+                rect.anchorMax = Vector2.one;
+                rect.offsetMin = Vector2.zero;
+                rect.offsetMax = Vector2.zero;
+
+                if (addTransition)
+                    root.AddComponent<UICanvasGroupTransition>();
+                
+                // ==========================================================
+                // 1. 创建背景 Background（全屏透明 Image）
+                // ==========================================================
+                GameObject bg = new GameObject("Background", typeof(RectTransform), typeof(Image));
+                bg.transform.SetParent(root.transform, false);
+
+                RectTransform bgRect = bg.GetComponent<RectTransform>();
+                bgRect.anchorMin = Vector2.zero;
+                bgRect.anchorMax = Vector2.one;
+                bgRect.offsetMin = Vector2.zero;
+                bgRect.offsetMax = Vector2.zero;
+
+                // 默认透明但仍拦截射线，避免一个新建页面无意间呈现白色蒙层，
+                // 也避免点击直接穿透到场景或下层 UI。
+                var img = bg.GetComponent<Image>();
+                img.color = Color.clear;
+
+                // 背景参与射线检测，可用于实现点击遮罩关闭等交互。
+                img.raycastTarget = true;
+
+                // ==========================================================
+                // 2. 创建内容 Content（放真实 UI 的地方）
+                // ==========================================================
+                GameObject content = new GameObject("Content", typeof(RectTransform));
+                content.transform.SetParent(root.transform, false);
+
+                RectTransform contentRect = content.GetComponent<RectTransform>();
+                contentRect.anchorMin = Vector2.zero;
+                contentRect.anchorMax = Vector2.one;
+                contentRect.offsetMin = new Vector2(0, 0);
+                contentRect.offsetMax = new Vector2(0, 0);
+                if (addSafeArea)
+                    content.AddComponent<UISafeArea>();
+                
+                // ==========================================================
+                // 3. 创建示例 UI 控件（根据用户选择）
+                // ==========================================================
+                Transform parent = content.transform;
+
+                // Content 是全屏容器，由锚点决定自身尺寸；只让 Layout Group 排列子控件。
+                // 不在同一对象添加 ContentSizeFitter，避免它与拉伸锚点、Layout Group 相互争夺尺寸。
+                if (addSlider || addInput || addToggle || addBtn)
+                {
+                    var layout = content.AddComponent<VerticalLayoutGroup>();
+                    layout.spacing = 15;
+                    layout.padding = new RectOffset(0, 0, 20, 0);
+                    layout.childAlignment = TextAnchor.UpperCenter;
+                    layout.childForceExpandWidth = false;
+                    layout.childForceExpandHeight = false;
+                }
+                // 按需实例化控件（全部从预制体生成）
+                if (addBtn)  CreateDemoControl("DemoButton",     useTMP, parent);
+                if (addInput)CreateDemoControl("DemoInput", useTMP, parent);
+                if (addToggle)CreateDemoControl("DemoToggle",   useTMP, parent);
+                if (addSlider)CreateDemoControl("DemoSlider",   useTMP, parent);
+                // ==========================================================
+                // 4. 自动挂载脚本
+                // ==========================================================
+                string fullScriptPath = $"{scriptPath}/{panelName}.cs";
+                
+                MonoScript ms = AssetDatabase.LoadAssetAtPath<MonoScript>(fullScriptPath);
+                Type scriptType = ms != null ? ms.GetClass() : null;
+
+                if (scriptType == null
+                    || scriptType.IsAbstract
+                    || !typeof(BasePanel).IsAssignableFrom(scriptType))
+                {
+                    string error = $"无法挂载 UI 面板脚本：{fullScriptPath}\n\n"
+                                   + "请确认脚本已成功编译、类名与文件名一致，并继承自非抽象的 BasePanel。";
+                    LogUtil.Error("UIBuilderWindow", error);
+                    EditorUtility.DisplayDialog("创建 UI 面板失败", error, "确认");
+                    return;
+                }
+
+                root.AddComponent(scriptType);
+
+                // ==========================================================
+                // 5. 保存 Prefab
+                // ==========================================================
+                // === 同名 Prefab 检测 ===
+                if (AssetDatabase.LoadAssetAtPath<GameObject>(fullPrefabPath) != null)
+                {
+                    EditorUtility.DisplayDialog(
+                        "预制体已存在",
+                        $"检测到已存在同名 UI 预制体：\n\n{fullPrefabPath}\n\n" +
+                        "请更换面板名称，或手动删除已有预制体后再创建。",
+                        "确认"
+                    );
+
+                    LogUtil.Warn("UIBuilderWindow",
+                        $"UI 预制体已存在，已中断创建：{fullPrefabPath}");
+                    return;
+                }
+
                 if (!PrefabUtility.SaveAsPrefabAsset(root, fullPrefabPath))
                     throw new InvalidOperationException($"无法保存 UI 面板预制体：{fullPrefabPath}");
                 registration.Register(panelName, fullPrefabPath);
@@ -915,7 +953,8 @@ namespace FinkFramework.Editor.Modules.UI
             }
             finally
             {
-                GameObject.DestroyImmediate(root);
+                if (root)
+                    GameObject.DestroyImmediate(root);
             }
 
             EditorUtility.DisplayDialog("创建完成", $"UI 面板 {panelName} 已创建。", "确认");

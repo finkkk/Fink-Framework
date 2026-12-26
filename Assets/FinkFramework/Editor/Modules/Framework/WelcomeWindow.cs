@@ -56,7 +56,6 @@ namespace FinkFramework.Editor.Modules.Framework
     public class WelcomeWindow : EditorWindow
     {
         private static Texture2D logo;
-        private GUIStyle footerStyle;
        
         private bool dontShowAgain = false;
         private Vector2 contentScrollPosition;

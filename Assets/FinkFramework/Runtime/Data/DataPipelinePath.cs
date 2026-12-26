@@ -48,7 +48,6 @@ namespace FinkFramework.Runtime.Data
             get
             {
                 string path = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
-                PathUtil.EnsureDirectory(path);
                 return PathUtil.NormalizePath(path);
             }
         }
@@ -61,7 +60,7 @@ namespace FinkFramework.Runtime.Data
             get
             {
                 string path = Path.Combine(ProjectRoot, "FinkFramework_Data/DataTables");
-                PathUtil.EnsureDirectory(path);
+                Directory.CreateDirectory(path);
                 return PathUtil.NormalizePath(path);
             }
         }
@@ -284,7 +283,7 @@ namespace FinkFramework.Runtime.Data
                     : ExternalAutoExportRoot;                 // Binary 模式 → 永远外部 JSON
 
                 string path = Path.Combine(baseRoot, "DataJson");
-                PathUtil.EnsureDirectory(path);
+                Directory.CreateDirectory(path);
                 return PathUtil.NormalizePath(path);
             }
         }
@@ -306,7 +305,7 @@ namespace FinkFramework.Runtime.Data
                 string baseRoot = InternalStreamingRoot;
 
                 string path = Path.Combine(baseRoot, "DataBinary");
-                PathUtil.EnsureDirectory(path);
+                Directory.CreateDirectory(path);
                 return PathUtil.NormalizePath(path);
             }
         }

@@ -24,9 +24,6 @@ namespace FinkFramework.Runtime.Event
             public readonly List<Action> bindOnEnable = new();
             public readonly List<Action> unbindOnDisable = new();
             public readonly List<Action> unbindOnDestroy = new();
-            // 记录是否已经注册监听 防止重复注册
-            [HideInInspector]
-            public bool hasImmediateBound = false;
 #if UNITY_EDITOR
             [HideInInspector]
             public bool hasReportedEnableError;
@@ -42,7 +39,6 @@ namespace FinkFramework.Runtime.Event
             {
                 foreach (var u in unbindOnDisable)
                     u.Invoke();
-                hasImmediateBound = false; 
 #if UNITY_EDITOR
                 hasReportedEnableError = false;
 #endif
@@ -56,7 +52,6 @@ namespace FinkFramework.Runtime.Event
                 bindOnEnable.Clear();
                 unbindOnDisable.Clear();
                 unbindOnDestroy.Clear();
-                hasImmediateBound = false;
 #if UNITY_EDITOR
                 // 每次 Disable 视为一个新的 Enable 周期
                 hasReportedEnableError = false;
@@ -76,7 +71,7 @@ namespace FinkFramework.Runtime.Event
             // OnDestroy 自动解绑
             proxy.unbindOnDestroy.Add(() =>
             {
-                EventManager.Instance.RemoveEventListener(type, callback);
+                EventManager.TryGetInstance()?.RemoveEventListener(type, callback);
             });
         }
         
@@ -91,7 +86,7 @@ namespace FinkFramework.Runtime.Event
             // OnDestroy 自动解绑
             proxy.unbindOnDestroy.Add(() =>
             {
-                EventManager.Instance.RemoveEventListener(type, callback);
+                EventManager.TryGetInstance()?.RemoveEventListener(type, callback);
             });
         }
         
@@ -108,7 +103,7 @@ namespace FinkFramework.Runtime.Event
             // OnDestroy 自动解绑
             proxy.unbindOnDestroy.Add(() =>
             {
-                EventManager.Instance.RemoveEventListener(type, callback);
+                EventManager.TryGetInstance()?.RemoveEventListener(type, callback);
             });
         }
         #endregion
@@ -133,17 +128,13 @@ namespace FinkFramework.Runtime.Event
             // 在 Disable / Destroy 时解绑
             proxy.unbindOnDisable.Add(() =>
             {
-                EventManager.Instance.RemoveEventListener(type, callback);
+                EventManager.TryGetInstance()?.RemoveEventListener(type, callback);
             });
 
-            // 当前已经启用 → 立即绑定一次
+            // 当前已经启用 → 对当前绑定立即注册一次（同一组件可调用多次 BindAuto）
             if (owner.enabled && owner.gameObject.activeInHierarchy)
             {
-                if (!proxy.hasImmediateBound)
-                {
-                    EventManager.Instance.AddEventListener(type, callback, sticky);
-                    proxy.hasImmediateBound = true; // 保证只绑定一次
-                }
+                EventManager.Instance.AddEventListener(type, callback, sticky);
             }
         }
 
@@ -164,17 +155,13 @@ namespace FinkFramework.Runtime.Event
 
             proxy.unbindOnDisable.Add(() =>
             {
-                EventManager.Instance.RemoveEventListener(type, callback);
+                EventManager.TryGetInstance()?.RemoveEventListener(type, callback);
             });
 
-            // 当前已经启用 → 立即绑定一次
+            // 当前已经启用 → 对当前绑定立即注册一次
             if (owner.enabled && owner.gameObject.activeInHierarchy)
             {
-                if (!proxy.hasImmediateBound)
-                {
-                    EventManager.Instance.AddEventListener(type, callback, sticky);
-                    proxy.hasImmediateBound = true; // 保证只绑定一次
-                }
+                EventManager.Instance.AddEventListener(type, callback, sticky);
             }
         }
         
@@ -197,17 +184,13 @@ namespace FinkFramework.Runtime.Event
             // Disable 解绑
             proxy.unbindOnDisable.Add(() =>
             {
-                EventManager.Instance.RemoveEventListener(type, callback);
+                EventManager.TryGetInstance()?.RemoveEventListener(type, callback);
             });
 
-            // 立即注册一次（仅第一次）
+            // 当前已经启用 → 对当前绑定立即注册一次
             if (owner.enabled && owner.gameObject.activeInHierarchy)
             {
-                if (!proxy.hasImmediateBound)
-                {
-                    EventManager.Instance.AddEventListener(type, callback, sticky);
-                    proxy.hasImmediateBound = true;
-                }
+                EventManager.Instance.AddEventListener(type, callback, sticky);
             }
         }
         #endregion
@@ -239,13 +222,16 @@ namespace FinkFramework.Runtime.Event
             if (proxy && proxy.hasReportedEnableError)
                 return;
             var stack = new StackTrace();
-            foreach (var frame in stack.GetFrames()!)
+            var frames = stack.GetFrames();
+            if (frames == null)
+                return;
+            foreach (var frame in frames)
             {
                 var method = frame.GetMethod();
                 if (method == null)
                     continue;
 
-                if (method.Name == "OnEnable")
+                if (method.Name == "OnEnable" && method.DeclaringType == owner.GetType())
                 {
                     LogUtil.Error(
                         "EventAutoBinder",

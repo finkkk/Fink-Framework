@@ -14,12 +14,31 @@ namespace FinkFramework.Editor.Common
 
         private static GUIStyle sectionBox;
         private static GUIStyle sectionTitle;
+        private static GUIStyle title;
+        private static GUIStyle subTitle;
         private static GUIStyle description;
         private static GUIStyle rowBox;
         private static GUIStyle centeredLabel;
         private static GUIStyle toolbarLabel;
         private static GUIStyle primaryButton;
         private static GUIStyle actionButton;
+        private static GUIStyle bigButton;
+        private static GUIStyle smallButton;
+        private static GUIStyle footer;
+        private static bool? cachedIsProSkin;
+
+        private static void EnsureSkinCache()
+        {
+            bool isProSkin = EditorGUIUtility.isProSkin;
+            if (cachedIsProSkin == isProSkin)
+                return;
+
+            cachedIsProSkin = isProSkin;
+            title = null;
+            subTitle = null;
+            description = null;
+            footer = null;
+        }
 
         /// <summary>
         /// 窗口 主标题
@@ -28,41 +47,54 @@ namespace FinkFramework.Editor.Common
         {
             get
             {
-                var style = new GUIStyle(EditorStyles.boldLabel)
+                EnsureSkinCache();
+                if (title != null)
+                    return title;
+
+                title = new GUIStyle(EditorStyles.boldLabel)
                 {
                     fontSize = 22,
                     alignment = TextAnchor.MiddleCenter,
                     normal =
                     {
-                        textColor = new Color(0.85f,0.85f,0.85f )
+                        textColor = EditorGUIUtility.isProSkin
+                            ? new Color(0.85f, 0.85f, 0.85f)
+                            : Color.black
                     }
                 };
                 // ======== 取消 hover / active / focused 效果 =========
-                style.hover.textColor   = style.normal.textColor;
-                style.active.textColor  = style.normal.textColor;
-                style.focused.textColor = style.normal.textColor;
+                title.hover.textColor = title.normal.textColor;
+                title.active.textColor = title.normal.textColor;
+                title.focused.textColor = title.normal.textColor;
 
-                style.hover.background   = null;
-                style.active.background  = null;
-                style.focused.background = null;
-                return style;
+                title.hover.background = null;
+                title.active.background = null;
+                title.focused.background = null;
+                return title;
             }
         }
         
         /// <summary>
         /// 窗口 小标题
         /// </summary>
-        public static GUIStyle SubTitle =>
-            new(EditorStyles.boldLabel)
+        public static GUIStyle SubTitle
+        {
+            get
             {
-                fontSize = 15,
-                normal =
+                EnsureSkinCache();
+                subTitle ??= new GUIStyle(EditorStyles.boldLabel)
                 {
-                    textColor = EditorGUIUtility.isProSkin
-                        ? new Color(0.9f, 0.9f, 0.9f)
-                        : Color.black
-                }
-            };
+                    fontSize = 15,
+                    normal =
+                    {
+                        textColor = EditorGUIUtility.isProSkin
+                            ? new Color(0.9f, 0.9f, 0.9f)
+                            : Color.black
+                    }
+                };
+                return subTitle;
+            }
+        }
         
         /// <summary>
         /// 窗口 正文
@@ -71,6 +103,7 @@ namespace FinkFramework.Editor.Common
         {
             get
             {
+                EnsureSkinCache();
                 if (description != null)
                     return description;
 
@@ -81,7 +114,9 @@ namespace FinkFramework.Editor.Common
                     wordWrap = true,
                     normal =
                     {
-                        textColor = new Color(0.85f, 0.85f, 0.85f)
+                        textColor = EditorGUIUtility.isProSkin
+                            ? new Color(0.85f, 0.85f, 0.85f)
+                            : new Color(0.18f, 0.18f, 0.18f)
                     }
                 };
 
@@ -216,15 +251,21 @@ namespace FinkFramework.Editor.Common
         /// <summary>
         /// 窗口 大型按钮
         /// </summary>
-        public static GUIStyle BigButton =>
-            new(GUI.skin.button)
+        public static GUIStyle BigButton
+        {
+            get
             {
-                fontSize = 15,
-                fontStyle = FontStyle.Bold,
-                fixedHeight = 38,
-                alignment = TextAnchor.MiddleCenter,
-                padding = new RectOffset(12, 12, 4, 4)
-            };
+                bigButton ??= new GUIStyle(GUI.skin.button)
+                {
+                    fontSize = 15,
+                    fontStyle = FontStyle.Bold,
+                    fixedHeight = 38,
+                    alignment = TextAnchor.MiddleCenter,
+                    padding = new RectOffset(12, 12, 4, 4)
+                };
+                return bigButton;
+            }
+        }
         
         /// <summary>
         /// 窗口 小型按钮
@@ -233,7 +274,7 @@ namespace FinkFramework.Editor.Common
         {
             get
             {
-                var style = new GUIStyle(GUI.skin.button)
+                smallButton ??= new GUIStyle(GUI.skin.button)
                 {
                     fontSize = 11,
                     fixedHeight = 22,
@@ -241,23 +282,31 @@ namespace FinkFramework.Editor.Common
                     padding = new RectOffset(6, 6, 2, 2),
                     fixedWidth = 0 // 不强制铺满
                 };
-                return style;
+                return smallButton;
             }
         }
 
         /// <summary>
         /// 窗口 页脚
         /// </summary>
-        public static GUIStyle Footer =>
-            new(EditorStyles.centeredGreyMiniLabel)
+        public static GUIStyle Footer
+        {
+            get
             {
-                alignment = TextAnchor.MiddleCenter,
-                fontStyle = FontStyle.Italic,
-                normal = {
-                    textColor = EditorGUIUtility.isProSkin
-                        ? new Color(0.55f, 0.55f, 0.55f)
-                        : new Color(0.35f, 0.35f, 0.35f)
-                }
-            };
+                EnsureSkinCache();
+                footer ??= new GUIStyle(EditorStyles.centeredGreyMiniLabel)
+                {
+                    alignment = TextAnchor.MiddleCenter,
+                    fontStyle = FontStyle.Italic,
+                    normal =
+                    {
+                        textColor = EditorGUIUtility.isProSkin
+                            ? new Color(0.55f, 0.55f, 0.55f)
+                            : new Color(0.35f, 0.35f, 0.35f)
+                    }
+                };
+                return footer;
+            }
+        }
     }
 }

@@ -493,10 +493,16 @@ namespace FinkFramework.Runtime.UI
                 record.OwnerSceneHandle = ResolveOwnerSceneHandle(surface, options.Lifetime);
                 panel.Context.Layer = options.Layer;
                 applyArgs?.Invoke(panel);
+                if (record.Removed || !panel || record.State == UIPanelState.Disposed)
+                    return null;
+
                 panel.transform.SetAsLastSibling();
 
                 if (record.State == UIPanelState.Closing)
+                {
                     transitions.Cancel(record);
+                    interactions.SetTransitionBlocked(record, false);
+                }
 
                 if (options.Presentation == UIPresentationMode.Page)
                 {
@@ -515,6 +521,9 @@ namespace FinkFramework.Runtime.UI
                     modalBackdrops.Show(record);
                 }
 
+                if (record.Removed || !panel || record.State == UIPanelState.Disposed)
+                    return null;
+
                 if (record.State == UIPanelState.Active)
                     return panel;
 
@@ -523,9 +532,9 @@ namespace FinkFramework.Runtime.UI
                     if (completeImmediately)
                     {
                         transitions.Cancel(record);
+                        interactions.SetTransitionBlocked(record, false);
                         transitions.CompleteEnter(record, panel);
                         ChangeState(record, UIPanelState.Active);
-                        interactions.Unblock(record);
                     }
 
                     return panel;
@@ -537,8 +546,7 @@ namespace FinkFramework.Runtime.UI
                     panel.Context.BeginVisibilitySession();
 
                 panel.gameObject.SetActive(true);
-                if (!completeImmediately)
-                    interactions.Block(record);
+                interactions.SetTransitionBlocked(record, !completeImmediately);
                 ChangeState(record, UIPanelState.Opening);
                 operationVersion = ++record.OperationVersion;
 
@@ -547,8 +555,18 @@ namespace FinkFramework.Runtime.UI
                 else
                     panel.EnterInternal();
 
+                // 防止 OnEnter / OnResume 内重入关闭或重开导致继续提交旧状态。
+                if (record.Removed
+                    || !panel
+                    || record.State != UIPanelState.Opening
+                    || record.OperationVersion != operationVersion)
+                {
+                    return record.Removed ? null : panel;
+                }
+
                 if (completeImmediately)
                 {
+                    interactions.SetTransitionBlocked(record, false);
                     transitions.CompleteEnter(record, panel);
                     ChangeState(record, UIPanelState.Active);
                 }
@@ -720,18 +738,31 @@ namespace FinkFramework.Runtime.UI
             bool needsExit = record.State is
                 UIPanelState.Active or UIPanelState.Opening or UIPanelState.Paused;
             transitions.Cancel(record);
+            interactions.SetTransitionBlocked(record, false);
+            int operationVersion = record.OperationVersion;
             try
             {
                 if (needsExit)
                 {
                     panel.Context.EndVisibilitySession();
                     ChangeState(record, UIPanelState.Closing);
+                    operationVersion = ++record.OperationVersion;
                     panel.ExitInternal();
                 }
             }
             catch (Exception exception)
             {
                 LogUtil.Error("UI", $"关闭面板 {record.Key} 时发生异常：{exception}");
+            }
+
+            // 防止 OnExit 内重入重新打开该面板后仍被强制隐藏或销毁。
+            if (needsExit
+                && (record.Removed
+                    || !record.Panel
+                    || record.State != UIPanelState.Closing
+                    || record.OperationVersion != operationVersion))
+            {
+                return record.Removed || record.State == UIPanelState.Hidden;
             }
 
             if (needsExit || wasClosing)
@@ -774,27 +805,41 @@ namespace FinkFramework.Runtime.UI
                     current.DestroyOnComplete = true;
 
                 await current.Task.AttachExternalCancellation(cancellationToken);
-                return true;
+                return record.Removed || record.State == UIPanelState.Hidden;
             }
 
             bool shouldDestroy = destroy || record.Options.CachePolicy == UICachePolicy.DestroyOnClose;
             if (record.State == UIPanelState.Hidden)
                 return shouldDestroy && CloseRecord(record, true);
 
+            // 已隐藏暂停态的 Page 直接同步收尾，避免在屏幕外空播退出动画。
+            if (record.State == UIPanelState.Paused)
+                return CloseRecord(record, shouldDestroy);
+
             BasePanel panel = record.Panel;
             transitions.Cancel(record);
-            interactions.Block(record);
-            panel.Context.EndVisibilitySession();
+            interactions.SetTransitionBlocked(record, true);
+            modalBackdrops.ClearClickRelay(record);
             ChangeState(record, UIPanelState.Closing);
             int operationVersion = ++record.OperationVersion;
 
             try
             {
+                panel.Context.EndVisibilitySession();
                 panel.ExitInternal();
             }
             catch (Exception exception)
             {
                 LogUtil.Error("UI", $"面板 {record.Key} 的退出生命周期发生异常：{exception}");
+            }
+
+            // 防止 EndVisibilitySession / ExitInternal 内重入销毁或重开后继续播放旧退出转场。
+            if (record.Removed
+                || !record.Panel
+                || record.State != UIPanelState.Closing
+                || record.OperationVersion != operationVersion)
+            {
+                return record.Removed || record.State == UIPanelState.Hidden;
             }
 
             UIPanelTransitionOperation operation = transitions.StartExit(
@@ -805,7 +850,7 @@ namespace FinkFramework.Runtime.UI
                 HandleExitTransitionCompleted);
             await operation.Task.AttachExternalCancellation(cancellationToken);
 
-            return true;
+            return record.Removed || record.State == UIPanelState.Hidden;
         }
 
         private bool RequestBack(UIPanelRecord record, bool destroy)
@@ -1045,6 +1090,7 @@ namespace FinkFramework.Runtime.UI
             if (record.State == UIPanelState.Opening)
             {
                 transitions.Cancel(record);
+                interactions.SetTransitionBlocked(record, false);
                 transitions.CompleteEnter(record, record.Panel);
             }
 
@@ -1216,6 +1262,9 @@ namespace FinkFramework.Runtime.UI
                 CloseSurface(surface.Id, true);
                 surfaces.Remove(surface.Id);
             }
+
+            if (runtimeRoot != null && !runtimeRoot.MainCamera)
+                runtimeRoot.SetMainCamera(null);
         }
 
         private static string GetSceneName(int sceneHandle)
@@ -1237,8 +1286,8 @@ namespace FinkFramework.Runtime.UI
         {
             if (panel)
             {
+                interactions.SetTransitionBlocked(record, false);
                 ChangeState(record, UIPanelState.Active);
-                interactions.Unblock(record);
             }
         }
 

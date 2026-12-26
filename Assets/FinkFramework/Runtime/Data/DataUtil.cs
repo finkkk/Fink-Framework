@@ -29,13 +29,21 @@ namespace FinkFramework.Runtime.Data
         private static readonly JsonSerializerSettings CachedJsonSettings = CreateJsonSettings();
         private static readonly JsonSerializerSettings SaveJsonSettings =
             SaveSchema.CreateJsonSettings(CreateUnityConverters());
+        [ThreadStatic]
+        private static JsonSerializer saveJsonSerializer;
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Type> FindTypeCache = new();
+
+        private static JsonSerializer GetSaveJsonSerializer()
+        {
+            return saveJsonSerializer ??= JsonSerializer.Create(SaveJsonSettings);
+        }
         private static readonly ISerializationPolicy SaveSerializationPolicy =
             new CustomSerializationPolicy(
                 "FinkFramework.SaveData",
                 true,
                 member => member switch
                 {
-                    FieldInfo field => field.IsPublic && !field.IsStatic &&
+                    FieldInfo field => field.IsPublic && !field.IsStatic && !field.IsInitOnly &&
                                        !field.IsDefined(typeof(NonSerializedAttribute), true) &&
                                        !field.IsDefined(typeof(JsonIgnoreAttribute), true),
                     PropertyInfo property => property.GetIndexParameters().Length == 0 &&
@@ -83,28 +91,53 @@ namespace FinkFramework.Runtime.Data
             bool encrypt,
             bool compress)
         {
+            byte[] raw = SerializeSaveRaw(data, format);
+            return TransformSavePayload(raw, encrypt, compress);
+        }
+
+        /// <summary>
+        /// 在调用线程冻结并编码存档原始字节（不含压缩与加密），便于后续在后台线程执行压缩和 AES 加密。
+        /// </summary>
+        internal static byte[] SerializeSaveRaw<T>(
+            T data,
+            EnvironmentState.DataLoadMode format)
+        {
             if (data is null)
                 throw new ArgumentNullException(nameof(data));
             ValidateSaveFormat(format);
 
-            byte[] bytes;
             if (format == EnvironmentState.DataLoadMode.Json)
             {
                 string json = JsonConvert.SerializeObject(data, SaveJsonSettings);
-                bytes = new UTF8Encoding(false).GetBytes(json);
-            }
-            else
-            {
-                var context = new SerializationContext();
-                context.Config.SerializationPolicy = SaveSerializationPolicy;
-                context.Config.DebugContext.ErrorHandlingPolicy = ErrorHandlingPolicy.ThrowOnWarningsAndErrors;
-                bytes = SerializationUtility.SerializeValue(data, DataFormat.Binary, context);
+                return new UTF8Encoding(false).GetBytes(json);
             }
 
+            var context = new SerializationContext();
+            context.Config.SerializationPolicy = SaveSerializationPolicy;
+            context.Config.DebugContext.ErrorHandlingPolicy = ErrorHandlingPolicy.ThrowOnWarningsAndErrors;
+            return SerializationUtility.SerializeValue(data, DataFormat.Binary, context);
+        }
+
+        /// <summary>
+        /// 对存档原始字节依次执行 GZip 压缩与 AES 加密；可在后台线程调用（需显式传入主线程快照的密码）。
+        /// </summary>
+        internal static byte[] TransformSavePayload(
+            byte[] rawBytes,
+            bool encrypt,
+            bool compress,
+            string encryptionPassword = null)
+        {
+            byte[] bytes = rawBytes;
             if (compress)
                 bytes = Compress(bytes);
             if (encrypt)
-                bytes = AESEncrypt(bytes, GetSaveEncryptionPassword());
+            {
+                string password = !string.IsNullOrEmpty(encryptionPassword)
+                    ? encryptionPassword
+                    : GetSaveEncryptionPassword();
+                bytes = AESEncrypt(bytes, password);
+            }
+
             return bytes;
         }
 
@@ -144,14 +177,19 @@ namespace FinkFramework.Runtime.Data
             byte[] data,
             EnvironmentState.DataLoadMode format,
             bool encrypted,
-            bool compressed)
+            bool compressed,
+            string encryptionPassword = null)
         {
             if (data == null || data.Length == 0)
                 throw new InvalidDataException("存档 Payload 为空。");
             ValidateSaveFormat(format);
 
             byte[] bytes = encrypted
-                ? AESDecrypt(data, GetSaveEncryptionPassword())
+                ? AESDecrypt(
+                    data,
+                    !string.IsNullOrEmpty(encryptionPassword)
+                        ? encryptionPassword
+                        : GetSaveEncryptionPassword())
                 : data;
             if (compressed)
                 bytes = Decompress(bytes);
@@ -159,13 +197,15 @@ namespace FinkFramework.Runtime.Data
             if (format == EnvironmentState.DataLoadMode.Json)
             {
                 string json = Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF');
-                string normalized = SaveSchema.NormalizeFormerNames<T>(json);
+                Newtonsoft.Json.Linq.JToken normalized = SaveSchema.NormalizeFormerNamesToken<T>(json);
 
+                using var tokenReader = normalized.CreateReader();
+                JsonSerializer serializer = GetSaveJsonSerializer();
                 if (typeof(T).IsValueType)
-                    return JsonConvert.DeserializeObject<T>(normalized, SaveJsonSettings);
+                    return serializer.Deserialize<T>(tokenReader);
 
                 T target = SaveSchema.CreateDefault<T>();
-                JsonConvert.PopulateObject(normalized, target, SaveJsonSettings);
+                serializer.Populate(tokenReader, target);
                 return target;
             }
 
@@ -183,7 +223,7 @@ namespace FinkFramework.Runtime.Data
         /// </summary>
         public static void Save<T>(string path, T data)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(path) ?? string.Empty);
+            PathUtil.EnsureDirectory(path);
 
             string ext = Path.GetExtension(path).ToLowerInvariant();
 
@@ -200,13 +240,40 @@ namespace FinkFramework.Runtime.Data
         }
 
         /// <summary>
+        /// 保存数据并在序列化、加密或写盘失败时抛出异常（供需要准确判定成败的导出/保存工具使用）。
+        /// </summary>
+        internal static void SaveOrThrow<T>(string path, T data)
+        {
+            PathUtil.EnsureDirectory(path);
+
+            string ext = Path.GetExtension(path).ToLowerInvariant();
+            if (ext == ".json")
+            {
+                string json = JsonConvert.SerializeObject(data, GetJsonSettings());
+                File.WriteAllText(path, json);
+                return;
+            }
+
+            byte[] bytes = SerializationUtility.SerializeValue(data, DataFormat.Binary);
+            if (DataSettingsRuntimeLoader.Current.EnableEncryption)
+            {
+                string password = DataSettingsRuntimeLoader.Current.Password;
+                if (string.IsNullOrEmpty(password))
+                    throw new InvalidOperationException("数据管线加密密码不能为空。");
+                bytes = AESEncrypt(bytes, password);
+            }
+
+            File.WriteAllBytes(path, bytes);
+        }
+
+        /// <summary>
         /// 不加密 明文保存数据为二进制文件
         /// </summary>
         public static void SavePlain<T>(string path, T data)
         {
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(path) ?? string.Empty);
+                PathUtil.EnsureDirectory(path);
                 byte[] bytes = SerializationUtility.SerializeValue(data, DataFormat.Binary);
                 File.WriteAllBytes(path, bytes);
             }
@@ -223,7 +290,7 @@ namespace FinkFramework.Runtime.Data
         {
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(path) ?? string.Empty);
+                PathUtil.EnsureDirectory(path);
                 // 1. 序列化对象为二进制
                 byte[] bytes = SerializationUtility.SerializeValue(data, DataFormat.Binary);
                 // 2. AES加密
@@ -347,7 +414,7 @@ namespace FinkFramework.Runtime.Data
                 var settings = GetJsonSettings();
                 string json = JsonConvert.SerializeObject(data, settings);
 
-                Directory.CreateDirectory(Path.GetDirectoryName(path) ?? string.Empty);
+                PathUtil.EnsureDirectory(path);
                 File.WriteAllText(path, json);
 
                 LogUtil.Success("DataUtil", $"JSON 保存成功：{path}");
@@ -380,7 +447,7 @@ namespace FinkFramework.Runtime.Data
             }
         }
 
-        private static JsonSerializerSettings GetJsonSettings()
+        internal static JsonSerializerSettings GetJsonSettings()
         {
             return CachedJsonSettings;
         }
@@ -393,17 +460,9 @@ namespace FinkFramework.Runtime.Data
                 ReferenceLoopHandling = ReferenceLoopHandling.Ignore
             };
 
-            // 注册所有 Unity 类型转换器（与你导出时完全一致）
-            settings.Converters.Add(new Vector2Converter());
-            settings.Converters.Add(new Vector3Converter());
-            settings.Converters.Add(new Vector4Converter());
-            settings.Converters.Add(new QuaternionConverter());
-            settings.Converters.Add(new ColorConverter());
-            settings.Converters.Add(new DecimalConverter());
-            settings.Converters.Add(new Matrix4x4Converter());
-            settings.Converters.Add(new BoundsConverter());
-            settings.Converters.Add(new RectConverter());
-            settings.Converters.Add(new RectOffsetConverter());
+            // 注册所有 Unity 类型转换器（与导出及存档配置共用同一来源）
+            foreach (Newtonsoft.Json.JsonConverter converter in CreateUnityConverters())
+                settings.Converters.Add(converter);
 
             return settings;
         }
@@ -449,40 +508,154 @@ namespace FinkFramework.Runtime.Data
             return output.ToArray();
         }
 
-        // AES加密 盐值
-        private static readonly byte[] Salt = Encoding.UTF8.GetBytes("Fink_AES_Salt");
-        /// <summary>
-        /// AES加密
-        /// </summary>
-        private static byte[] AESEncrypt(byte[] data, string password)
-        {
-            using Aes aes = Aes.Create();
-            using var key = new Rfc2898DeriveBytes(password, Salt, 1000, HashAlgorithmName.SHA256);
-            aes.Key = key.GetBytes(32);
-            aes.IV = key.GetBytes(16);
-            aes.Padding = PaddingMode.PKCS7;
+        // ------------------------------------------------------------
+        // AES v2 信封格式：FENC(4) | Version=2(1) | Salt(16) | IV(16) | Ciphertext(N) | HMAC-SHA256(32)
+        // 读取时若不匹配 v2 头则回退旧版 v1 解密，保证历史文件可读。
+        // ------------------------------------------------------------
+        private static readonly byte[] AesV2Magic = { (byte)'F', (byte)'E', (byte)'N', (byte)'C', 0x02 };
+        private const int AesSaltSize = 16;
+        private const int AesIvSize = 16;
+        private const int AesKeySize = 32;
+        private const int AesMacSize = 32;
+        private const int AesV2Iterations = 10000;
+        private const int AesLegacyIterations = 1000;
+        private static readonly byte[] LegacySalt = Encoding.UTF8.GetBytes("Fink_AES_Salt");
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (byte[] EncKey, byte[] MacKey)> DerivedKeyCache = new();
 
-            using var ms = new MemoryStream();
-            using (var cs = new CryptoStream(ms, aes.CreateEncryptor(), CryptoStreamMode.Write))
-                cs.Write(data, 0, data.Length);
-            return ms.ToArray();
+        private static (byte[] EncKey, byte[] MacKey) DeriveKeysV2(string password, byte[] salt)
+        {
+            string cacheKey = $"{password}\u001f{Convert.ToBase64String(salt)}";
+            return DerivedKeyCache.GetOrAdd(cacheKey, _ =>
+            {
+                using var kdf = new Rfc2898DeriveBytes(password, salt, AesV2Iterations, HashAlgorithmName.SHA256);
+                return (kdf.GetBytes(AesKeySize), kdf.GetBytes(AesKeySize));
+            });
+        }
+
+        private static bool StartsWithMagic(byte[] data, byte[] magic)
+        {
+            if (data == null || data.Length < magic.Length)
+                return false;
+            for (int i = 0; i < magic.Length; i++)
+            {
+                if (data[i] != magic[i])
+                    return false;
+            }
+            return true;
+        }
+
+        private static bool FixedTimeEquals(byte[] left, byte[] right, int rightOffset, int length)
+        {
+            if (left == null || right == null || left.Length != length || right.Length - rightOffset < length)
+                return false;
+
+            int diff = 0;
+            for (int i = 0; i < length; i++)
+                diff |= left[i] ^ right[rightOffset + i];
+            return diff == 0;
         }
 
         /// <summary>
-        /// AES解密
+        /// AES-256-CBC + HMAC-SHA256（Encrypt-then-MAC，随机 Salt + 随机 IV）。
+        /// </summary>
+        private static byte[] AESEncrypt(byte[] data, string password)
+        {
+            if (string.IsNullOrEmpty(password))
+                throw new InvalidOperationException("AES 加密密码不能为空。");
+
+            byte[] salt = new byte[AesSaltSize];
+            byte[] iv = new byte[AesIvSize];
+            using (var rng = RandomNumberGenerator.Create())
+            {
+                rng.GetBytes(salt);
+                rng.GetBytes(iv);
+            }
+
+            var (encKey, macKey) = DeriveKeysV2(password, salt);
+            byte[] ciphertext;
+            using (Aes aes = Aes.Create())
+            {
+                aes.Key = encKey;
+                aes.IV = iv;
+                aes.Padding = PaddingMode.PKCS7;
+                using var ms = new MemoryStream();
+                using (var cs = new CryptoStream(ms, aes.CreateEncryptor(), CryptoStreamMode.Write))
+                    cs.Write(data, 0, data.Length);
+                ciphertext = ms.ToArray();
+            }
+
+            int payloadLen = AesV2Magic.Length + AesSaltSize + AesIvSize + ciphertext.Length;
+            byte[] envelope = new byte[payloadLen + AesMacSize];
+            int offset = 0;
+            Buffer.BlockCopy(AesV2Magic, 0, envelope, offset, AesV2Magic.Length);
+            offset += AesV2Magic.Length;
+            Buffer.BlockCopy(salt, 0, envelope, offset, AesSaltSize);
+            offset += AesSaltSize;
+            Buffer.BlockCopy(iv, 0, envelope, offset, AesIvSize);
+            offset += AesIvSize;
+            Buffer.BlockCopy(ciphertext, 0, envelope, offset, ciphertext.Length);
+
+            using (var hmac = new HMACSHA256(macKey))
+            {
+                byte[] tag = hmac.ComputeHash(envelope, 0, payloadLen);
+                Buffer.BlockCopy(tag, 0, envelope, payloadLen, AesMacSize);
+            }
+
+            return envelope;
+        }
+
+        /// <summary>
+        /// AES 解密：优先校验 v2 信封（HMAC 验证通过后解密），否则回退旧版 v1 解密。
         /// </summary>
         private static byte[] AESDecrypt(byte[] data, string password)
         {
-            using Aes aes = Aes.Create();
-            using var key = new Rfc2898DeriveBytes(password, Salt, 1000, HashAlgorithmName.SHA256);
-            aes.Key = key.GetBytes(32);
-            aes.IV = key.GetBytes(16);
-            aes.Padding = PaddingMode.PKCS7;
+            if (string.IsNullOrEmpty(password))
+                throw new InvalidOperationException("AES 解密密码不能为空。");
 
-            using var ms = new MemoryStream();
-            using (var cs = new CryptoStream(ms, aes.CreateDecryptor(), CryptoStreamMode.Write))
-                cs.Write(data, 0, data.Length);
-            return ms.ToArray();
+            if (StartsWithMagic(data, AesV2Magic))
+            {
+                int headerLen = AesV2Magic.Length + AesSaltSize + AesIvSize;
+                if (data.Length < headerLen + AesMacSize)
+                    throw new CryptographicException("加密数据头或校验码不完整。");
+
+                int macOffset = data.Length - AesMacSize;
+                byte[] salt = new byte[AesSaltSize];
+                byte[] iv = new byte[AesIvSize];
+                Buffer.BlockCopy(data, AesV2Magic.Length, salt, 0, AesSaltSize);
+                Buffer.BlockCopy(data, AesV2Magic.Length + AesSaltSize, iv, 0, AesIvSize);
+
+                var (encKey, macKey) = DeriveKeysV2(password, salt);
+                using (var hmac = new HMACSHA256(macKey))
+                {
+                    byte[] expectedTag = hmac.ComputeHash(data, 0, macOffset);
+                    if (!FixedTimeEquals(expectedTag, data, macOffset, AesMacSize))
+                        throw new CryptographicException("加密数据完整性校验失败（密钥错误或数据已被篡改）。");
+                }
+
+                int cipherLen = macOffset - headerLen;
+                using Aes aes = Aes.Create();
+                aes.Key = encKey;
+                aes.IV = iv;
+                aes.Padding = PaddingMode.PKCS7;
+                using var ms = new MemoryStream();
+                using (var cs = new CryptoStream(ms, aes.CreateDecryptor(), CryptoStreamMode.Write))
+                    cs.Write(data, headerLen, cipherLen);
+                return ms.ToArray();
+            }
+
+            // 兼容旧版 v1 固定盐/确定性 IV 数据（只读兼容）。
+            using (Aes aes = Aes.Create())
+            using (var key = new Rfc2898DeriveBytes(password, LegacySalt, AesLegacyIterations, HashAlgorithmName.SHA256))
+            {
+                aes.Key = key.GetBytes(AesKeySize);
+                aes.IV = key.GetBytes(AesIvSize);
+                aes.Padding = PaddingMode.PKCS7;
+
+                using var ms = new MemoryStream();
+                using (var cs = new CryptoStream(ms, aes.CreateDecryptor(), CryptoStreamMode.Write))
+                    cs.Write(data, 0, data.Length);
+                return ms.ToArray();
+            }
         }
 
         private static string GetSaveEncryptionPassword()
@@ -542,6 +715,9 @@ namespace FinkFramework.Runtime.Data
             { "Matrix4x4", typeof(Matrix4x4) },
         };
 
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ClearTypeCacheOnDomainReset() => FindTypeCache.Clear();
+
         /// <summary>
         /// 根据类型名全局查找类型（兼容不同命名空间）
         /// </summary>
@@ -549,6 +725,18 @@ namespace FinkFramework.Runtime.Data
         {
             if (string.IsNullOrWhiteSpace(typeName))
                 return null;
+
+            if (FindTypeCache.TryGetValue(typeName, out Type cached))
+                return cached;
+
+            Type resolved = FindTypeUncached(typeName);
+            if (resolved != null)
+                FindTypeCache.TryAdd(typeName, resolved);
+            return resolved;
+        }
+
+        private static Type FindTypeUncached(string typeName)
+        {
 
             // === 支持数组类型 T[] ===
             if (typeName.EndsWith("[]"))

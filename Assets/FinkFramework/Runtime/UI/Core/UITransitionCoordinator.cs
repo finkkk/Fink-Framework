@@ -21,12 +21,14 @@ namespace FinkFramework.Runtime.UI.Core
         {
             var operation = new UIPanelTransitionOperation();
             record.TransitionOperation = operation;
-            operation.Task = RunEnterAsync(
+            operation.Task = RunTransitionAsync(
                 record,
                 panel,
                 operationVersion,
                 operation,
-                onCompleted).Preserve();
+                isEnter: true,
+                onEnterCompleted: onCompleted,
+                onExitCompleted: null).Preserve();
             return operation;
         }
 
@@ -42,12 +44,14 @@ namespace FinkFramework.Runtime.UI.Core
                 DestroyOnComplete = destroyOnComplete
             };
             record.TransitionOperation = operation;
-            operation.Task = RunExitAsync(
+            operation.Task = RunTransitionAsync(
                 record,
                 panel,
                 operationVersion,
                 operation,
-                onCompleted).Preserve();
+                isEnter: false,
+                onEnterCompleted: null,
+                onExitCompleted: onCompleted).Preserve();
             return operation;
         }
 
@@ -93,16 +97,23 @@ namespace FinkFramework.Runtime.UI.Core
             }
         }
 
-        private async UniTask RunEnterAsync(
+        private async UniTask RunTransitionAsync(
             UIPanelRecord record,
             BasePanel panel,
             int operationVersion,
             UIPanelTransitionOperation operation,
-            Action<UIPanelRecord, BasePanel> onCompleted)
+            bool isEnter,
+            Action<UIPanelRecord, BasePanel> onEnterCompleted,
+            Action<UIPanelRecord, BasePanel, bool> onExitCompleted)
         {
+            string label = isEnter ? "进入" : "退出";
+            UIPanelState expectedState = isEnter ? UIPanelState.Opening : UIPanelState.Closing;
             try
             {
-                await runner.PlayEnterAsync(panel, operation.Token);
+                if (isEnter)
+                    await runner.PlayEnterAsync(panel, operation.Token);
+                else
+                    await runner.PlayExitAsync(panel, operation.Token);
             }
             catch (OperationCanceledException) when (operation.IsCancellationRequested)
             {
@@ -110,7 +121,7 @@ namespace FinkFramework.Runtime.UI.Core
             }
             catch (Exception exception)
             {
-                LogUtil.Error("UI", $"面板 {record.Key} 的进入过渡发生异常：{exception}");
+                LogUtil.Error("UI", $"面板 {record.Key} 的{label}过渡发生异常：{exception}");
             }
             finally
             {
@@ -121,62 +132,24 @@ namespace FinkFramework.Runtime.UI.Core
                         record.TransitionOperation = null;
                         if (!record.Removed
                             && record.OperationVersion == operationVersion
-                            && record.State == UIPanelState.Opening)
+                            && record.State == expectedState)
                         {
-                            CompleteEnter(record, panel);
-                            onCompleted?.Invoke(record, panel);
+                            if (isEnter)
+                            {
+                                CompleteEnter(record, panel);
+                                onEnterCompleted?.Invoke(record, panel);
+                            }
+                            else
+                            {
+                                CompleteExit(record, panel);
+                                onExitCompleted?.Invoke(record, panel, operation.DestroyOnComplete);
+                            }
                         }
                     }
                 }
                 catch (Exception exception)
                 {
-                    LogUtil.Error("UI", $"提交面板 {record.Key} 的进入状态时发生异常：{exception}");
-                }
-                finally
-                {
-                    operation.Dispose();
-                }
-            }
-        }
-
-        private async UniTask RunExitAsync(
-            UIPanelRecord record,
-            BasePanel panel,
-            int operationVersion,
-            UIPanelTransitionOperation operation,
-            Action<UIPanelRecord, BasePanel, bool> onCompleted)
-        {
-            try
-            {
-                await runner.PlayExitAsync(panel, operation.Token);
-            }
-            catch (OperationCanceledException) when (operation.IsCancellationRequested)
-            {
-                // 被重新打开或同步关闭取代，最终状态由新操作负责。
-            }
-            catch (Exception exception)
-            {
-                LogUtil.Error("UI", $"面板 {record.Key} 的退出过渡发生异常：{exception}");
-            }
-            finally
-            {
-                try
-                {
-                    if (ReferenceEquals(record.TransitionOperation, operation))
-                    {
-                        record.TransitionOperation = null;
-                        if (!record.Removed
-                            && record.OperationVersion == operationVersion
-                            && record.State == UIPanelState.Closing)
-                        {
-                            CompleteExit(record, panel);
-                            onCompleted?.Invoke(record, panel, operation.DestroyOnComplete);
-                        }
-                    }
-                }
-                catch (Exception exception)
-                {
-                    LogUtil.Error("UI", $"提交面板 {record.Key} 的退出状态时发生异常：{exception}");
+                    LogUtil.Error("UI", $"提交面板 {record.Key} 的{label}状态时发生异常：{exception}");
                 }
                 finally
                 {

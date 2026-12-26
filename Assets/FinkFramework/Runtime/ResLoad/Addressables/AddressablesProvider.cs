@@ -47,13 +47,30 @@ namespace FinkFramework.Runtime.ResLoad.Providers
                     return null;
                 }
 
+                T cachedResult = cached.Handle.Result as T;
+                if (!cachedResult)
+                {
+                    RemoveFailedHandle(path, cached.Handle);
+                    return null;
+                }
+
                 cached.RefCount++;
-                return cached.Handle.Result as T;
+                return cachedResult;
             }
 
             AsyncOperationHandle<T> handle = Addressables.LoadAssetAsync<T>(path);
-            handle.WaitForCompletion();
-            if (handle.Status != AsyncOperationStatus.Succeeded)
+            try
+            {
+                handle.WaitForCompletion();
+            }
+            catch (Exception exception)
+            {
+                LogUtil.Error("AddressablesProvider", $"同步加载异常：{path} => {exception.Message}");
+                ReleaseHandle(handle);
+                return null;
+            }
+
+            if (handle.Status != AsyncOperationStatus.Succeeded || !handle.Result)
             {
                 LogUtil.Error("AddressablesProvider", $"同步加载失败：{path}");
                 ReleaseHandle(handle);
@@ -77,26 +94,41 @@ namespace FinkFramework.Runtime.ResLoad.Providers
                     return null;
                 }
 
+                if (!cached.Handle.IsValid())
+                {
+                    RemoveFailedHandle(path, cached.Handle);
+                    return null;
+                }
+
+                cached.RefCount++;
                 try
                 {
                     await cached.Handle.Task;
                 }
                 catch (Exception exception)
                 {
-                    RemoveFailedHandle(path, cached.Handle);
+                    DecrementOrRemoveFailed(path, cached);
                     LogUtil.Error("AddressablesProvider", $"异步加载异常：{path} => {exception.Message}");
                     return null;
                 }
 
-                if (cached.Handle.Status != AsyncOperationStatus.Succeeded)
+                if (!cached.Handle.IsValid()
+                    || cached.Handle.Status != AsyncOperationStatus.Succeeded)
                 {
-                    RemoveFailedHandle(path, cached.Handle);
+                    DecrementOrRemoveFailed(path, cached);
                     LogUtil.Error("AddressablesProvider", $"异步加载失败：{path}");
                     return null;
                 }
 
-                cached.RefCount++;
-                return cached.Handle.Result as T;
+                T cachedResult = cached.Handle.Result as T;
+                if (!cachedResult)
+                {
+                    DecrementOrRemoveFailed(path, cached);
+                    LogUtil.Error("AddressablesProvider", $"异步加载结果为空：{path}");
+                    return null;
+                }
+
+                return cachedResult;
             }
 
             AsyncOperationHandle<T> handle = Addressables.LoadAssetAsync<T>(path);
@@ -114,7 +146,9 @@ namespace FinkFramework.Runtime.ResLoad.Providers
                 return null;
             }
 
-            if (handle.Status != AsyncOperationStatus.Succeeded)
+            if (!handle.IsValid()
+                || handle.Status != AsyncOperationStatus.Succeeded
+                || !handle.Result)
             {
                 RemoveFailedHandle(path, handle);
                 LogUtil.Error("AddressablesProvider", $"异步加载失败：{path}");
@@ -174,6 +208,22 @@ namespace FinkFramework.Runtime.ResLoad.Providers
 
             progress = 0f;
             return false;
+        }
+
+        private void DecrementOrRemoveFailed(string path, HandleInfo info)
+        {
+            if (handles.TryGetValue(path, out HandleInfo current) && ReferenceEquals(current, info))
+            {
+                info.RefCount--;
+                if (info.RefCount <= 0)
+                {
+                    handles.Remove(path);
+                    ReleaseHandle(info.Handle);
+                }
+                return;
+            }
+
+            ReleaseHandle(info.Handle);
         }
 
         private void RemoveFailedHandle(string path, AsyncOperationHandle handle)

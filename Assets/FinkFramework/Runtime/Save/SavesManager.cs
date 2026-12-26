@@ -20,8 +20,8 @@ namespace FinkFramework.Runtime.Save
 {
     /// <summary>
     /// 强类型存档入口。DataUtil 负责数据编码；SavesManager 负责作用域、队列、
-    /// 文件校验、原子替换、备份与恢复。存档格式和二进制后缀独立于数据管线，
-    /// AES 开关与密钥仍复用全局数据管线配置。
+    /// 文件校验、原子替换、备份与恢复。存档格式、二进制后缀及 AES 开关/密钥均由
+    /// <see cref="SaveSettingsAsset"/> 独立配置。
     /// </summary>
     public sealed class SavesManager : Singleton<SavesManager>
     {
@@ -132,7 +132,12 @@ namespace FinkFramework.Runtime.Save
                     string.Empty,
                     error));
 
-            return SaveTargetAsync(data, GetSlotMainPath(slotId), GetSlotBackupPath(slotId), cancellationToken);
+            return SaveTargetAsync(
+                GetSlotLockKey(slotId),
+                data,
+                GetSlotMainPath(slotId),
+                GetSlotBackupPath(slotId),
+                cancellationToken);
         }
 
         /// <summary>
@@ -175,7 +180,7 @@ namespace FinkFramework.Runtime.Save
                 ref backupPath,
                 GetLegacySlotMainPath(slotId),
                 GetLegacySlotBackupPath(slotId));
-            return LoadTargetAsync<T>(mainPath, backupPath, cancellationToken);
+            return LoadTargetAsync<T>(GetSlotLockKey(slotId), mainPath, backupPath, cancellationToken);
         }
 
         /// <summary>
@@ -238,7 +243,12 @@ namespace FinkFramework.Runtime.Save
             T data,
             CancellationToken cancellationToken = default)
         {
-            return SaveTargetAsync(data, GetGlobalMainPath(), GetGlobalBackupPath(), cancellationToken);
+            return SaveTargetAsync(
+                GlobalLockKey,
+                data,
+                GetGlobalMainPath(),
+                GetGlobalBackupPath(),
+                cancellationToken);
         }
 
         /// <summary>
@@ -257,7 +267,7 @@ namespace FinkFramework.Runtime.Save
                 ref backupPath,
                 GetLegacyGlobalMainPath(),
                 GetLegacyGlobalBackupPath());
-            return LoadTargetAsync<T>(mainPath, backupPath, cancellationToken);
+            return LoadTargetAsync<T>(GlobalLockKey, mainPath, backupPath, cancellationToken);
         }
 
         /// <summary>
@@ -363,7 +373,7 @@ namespace FinkFramework.Runtime.Save
                     "Slot ID 必须大于 0。");
 
             string mainPath = GetSlotMainPath(slotId);
-            SemaphoreSlim gate = GetTargetLock(mainPath);
+            SemaphoreSlim gate = GetTargetLock(GetSlotLockKey(slotId));
             try
             {
                 await gate.WaitAsync(cancellationToken);
@@ -521,14 +531,23 @@ namespace FinkFramework.Runtime.Save
                     error));
             }
 
-            string mainPath = GetSlotMainPath(resolvedSlotId);
-            string backupPath = GetSlotBackupPath(resolvedSlotId);
+            string targetMainPath = GetSlotMainPath(resolvedSlotId);
+            string targetBackupPath = GetSlotBackupPath(resolvedSlotId);
+            string lookupMainPath = targetMainPath;
+            string lookupBackupPath = targetBackupPath;
             UseLegacyPathsWhenNeeded(
-                ref mainPath,
-                ref backupPath,
+                ref lookupMainPath,
+                ref lookupBackupPath,
                 GetLegacySlotMainPath(resolvedSlotId),
                 GetLegacySlotBackupPath(resolvedSlotId));
-            return RestoreHistoryTargetAsync<T>(history, mainPath, backupPath, cancellationToken);
+            return RestoreHistoryTargetAsync<T>(
+                GetSlotLockKey(resolvedSlotId),
+                history,
+                lookupMainPath,
+                lookupBackupPath,
+                targetMainPath,
+                targetBackupPath,
+                cancellationToken);
         }
 
         /// <summary>
@@ -543,14 +562,23 @@ namespace FinkFramework.Runtime.Save
             SaveHistoryInfo history,
             CancellationToken cancellationToken = default)
         {
-            string mainPath = GetGlobalMainPath();
-            string backupPath = GetGlobalBackupPath();
+            string targetMainPath = GetGlobalMainPath();
+            string targetBackupPath = GetGlobalBackupPath();
+            string lookupMainPath = targetMainPath;
+            string lookupBackupPath = targetBackupPath;
             UseLegacyPathsWhenNeeded(
-                ref mainPath,
-                ref backupPath,
+                ref lookupMainPath,
+                ref lookupBackupPath,
                 GetLegacyGlobalMainPath(),
                 GetLegacyGlobalBackupPath());
-            return RestoreHistoryTargetAsync<T>(history, mainPath, backupPath, cancellationToken);
+            return RestoreHistoryTargetAsync<T>(
+                GlobalLockKey,
+                history,
+                lookupMainPath,
+                lookupBackupPath,
+                targetMainPath,
+                targetBackupPath,
+                cancellationToken);
         }
 
         /// <summary>
@@ -632,6 +660,7 @@ namespace FinkFramework.Runtime.Save
         }
 
         private async UniTask<SaveResult> SaveTargetAsync<T>(
+            string lockKey,
             T data,
             string mainPath,
             string backupPath,
@@ -643,20 +672,18 @@ namespace FinkFramework.Runtime.Save
                     mainPath,
                     "SaveData 不能为 null。");
 
-            SemaphoreSlim gate = GetTargetLock(mainPath);
+            SemaphoreSlim gate = GetTargetLock(lockKey);
             SaveSettingsSnapshot settings;
             byte[] snapshotPayload;
             try
             {
                 settings = CaptureSettings();
                 SaveSchema.Validate<T>();
-                // 在第一次 await 之前冻结调用时刻的数据，后续游戏逻辑即使继续修改
-                // 原 SaveData，也不会影响已经排队的这一笔保存。
-                snapshotPayload = DataUtil.SerializeSaveValue(
-                    data,
-                    settings.Format,
-                    settings.Encrypt,
-                    settings.Compress);
+                // 在第一次 await 之前冻结调用时刻的数据；压缩与 AES 加密放到后台线程执行。
+                if (settings.Encrypt && string.IsNullOrEmpty(settings.EncryptionPassword))
+                    throw new InvalidOperationException("存档加密密码不能为空。");
+
+                snapshotPayload = DataUtil.SerializeSaveRaw(data, settings.Format);
             }
             catch (SaveSchemaValidationException exception)
             {
@@ -723,16 +750,19 @@ namespace FinkFramework.Runtime.Save
         }
 
         private async UniTask<SaveResult> RestoreHistoryTargetAsync<T>(
+            string lockKey,
             SaveHistoryInfo history,
-            string mainPath,
-            string backupPath,
+            string lookupMainPath,
+            string lookupBackupPath,
+            string targetMainPath,
+            string targetBackupPath,
             CancellationToken cancellationToken)
         {
             if (history == null || string.IsNullOrWhiteSpace(history.Path))
             {
                 return SaveResult.Failure(
                     SaveOperationStatus.InvalidArgument,
-                    mainPath,
+                    targetMainPath,
                     "必须提供有效的历史存档记录。");
             }
 
@@ -750,23 +780,40 @@ namespace FinkFramework.Runtime.Save
                     exception);
             }
 
-            if (!SaveFileStore.IsHistoryPath(mainPath, backupPath, historyPath) ||
-                !File.Exists(historyPath))
-            {
-                return SaveResult.Failure(
-                    SaveOperationStatus.FileNotFound,
-                    historyPath,
-                    "历史存档不存在，或不属于当前存档目标。");
-            }
-
+            // 在主线程快照解密密码，避免后台线程调用 SaveSettingsRuntimeLoader。
+            string encryptionPassword = CaptureEncryptionPassword();
+            SemaphoreSlim gate = GetTargetLock(lockKey);
+            T data;
             try
             {
-                byte[] container = await UniTask.RunOnThreadPool(
-                    () => File.ReadAllBytes(historyPath),
-                    true,
-                    cancellationToken);
-                T data = SaveFileStore.Unpack<T>(container, out _);
-                return await SaveTargetAsync(data, mainPath, backupPath, cancellationToken);
+                await gate.WaitAsync(cancellationToken);
+                try
+                {
+                    if (!SaveFileStore.IsHistoryPath(lookupMainPath, lookupBackupPath, historyPath) ||
+                        !File.Exists(historyPath))
+                    {
+                        return SaveResult.Failure(
+                            SaveOperationStatus.FileNotFound,
+                            historyPath,
+                            "历史存档不存在，或不属于当前存档目标。");
+                    }
+
+                    data = await UniTask.RunOnThreadPool(
+                        () =>
+                        {
+                            byte[] container = File.ReadAllBytes(historyPath);
+                            return SaveFileStore.Unpack<T>(container, out _, encryptionPassword);
+                        },
+                        true,
+                        cancellationToken);
+                }
+                finally
+                {
+                    gate.Release();
+                }
+
+                // 恢复后统一提交到当前规范路径，避免继续滞留在旧版嵌套目录。
+                return await SaveTargetAsync(lockKey, data, targetMainPath, targetBackupPath, cancellationToken);
             }
             catch (OperationCanceledException exception)
             {
@@ -796,9 +843,14 @@ namespace FinkFramework.Runtime.Save
         {
             try
             {
+                byte[] transformedPayload = DataUtil.TransformSavePayload(
+                    snapshotPayload,
+                    settings.Encrypt,
+                    settings.Compress,
+                    settings.EncryptionPassword);
                 long generation = GetNextGeneration(mainPath, backupPath);
                 byte[] container = SaveFileStore.PackPayload(
-                    snapshotPayload,
+                    transformedPayload,
                     settings.Format,
                     settings.Encrypt,
                     settings.Compress,
@@ -841,18 +893,21 @@ namespace FinkFramework.Runtime.Save
         }
 
         private async UniTask<LoadResult<T>> LoadTargetAsync<T>(
+            string lockKey,
             string mainPath,
             string backupPath,
             CancellationToken cancellationToken)
         {
-            SemaphoreSlim gate = GetTargetLock(mainPath);
+            // 在主线程快照解密密码，避免后台线程访问 Resources 配置加载器。
+            string encryptionPassword = CaptureEncryptionPassword();
+            SemaphoreSlim gate = GetTargetLock(lockKey);
             try
             {
                 await gate.WaitAsync(cancellationToken);
                 try
                 {
                     return await UniTask.RunOnThreadPool(
-                        () => LoadCore<T>(mainPath, backupPath, cancellationToken),
+                        () => LoadCore<T>(mainPath, backupPath, encryptionPassword, cancellationToken),
                         true,
                         cancellationToken);
                 }
@@ -876,6 +931,7 @@ namespace FinkFramework.Runtime.Save
         private LoadResult<T> LoadCore<T>(
             string mainPath,
             string backupPath,
+            string encryptionPassword,
             CancellationToken cancellationToken)
         {
             try
@@ -926,7 +982,7 @@ namespace FinkFramework.Runtime.Save
                 try
                 {
                     byte[] container = File.ReadAllBytes(path);
-                    T data = SaveFileStore.Unpack<T>(container, out _);
+                    T data = SaveFileStore.Unpack<T>(container, out _, encryptionPassword);
                     if (source != SaveDataSource.Main)
                         LogUtil.Warn("SaveSystem", $"主存档不可用，已从 {source} 恢复：{path}");
 
@@ -981,12 +1037,21 @@ namespace FinkFramework.Runtime.Save
                                  slotStem + "*",
                                  SearchOption.TopDirectoryOnly))
                     {
+                        string rawFileName = Path.GetFileName(path);
                         string fileStem = Path.GetFileNameWithoutExtension(path);
                         string suffix = fileStem?.Substring(Math.Min(fileStem.Length, slotStem.Length)) ?? string.Empty;
-                        if (string.Equals(fileStem, slotStem, StringComparison.OrdinalIgnoreCase) ||
+                        bool isTempFile = rawFileName != null
+                                          && rawFileName.StartsWith(slotStem + ".", StringComparison.OrdinalIgnoreCase)
+                                          && rawFileName.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase);
+                        if (isTempFile ||
+                            string.Equals(fileStem, slotStem, StringComparison.OrdinalIgnoreCase) ||
                             (suffix.StartsWith("_bak", StringComparison.OrdinalIgnoreCase) &&
                              (suffix.Length == 4 ||
-                              int.TryParse(suffix.Substring(4), out int backupIndex) && backupIndex > 0)))
+                              int.TryParse(
+                                  suffix.Substring(4),
+                                  System.Globalization.NumberStyles.None,
+                                  System.Globalization.CultureInfo.InvariantCulture,
+                                  out int backupIndex) && backupIndex > 0)))
                         {
                             File.Delete(path);
                         }
@@ -1075,12 +1140,14 @@ namespace FinkFramework.Runtime.Save
             // Binary 模式则按存档设置使用压缩；AES 开关由存档配置独立提供。
             bool compress = settings.SaveDataLoadMode == EnvironmentState.DataLoadMode.Binary &&
                             settings.EnableSaveCompression;
+            bool encrypt = settings.SaveDataLoadMode == EnvironmentState.DataLoadMode.Binary && settings.EnableEncryption;
             return new SaveSettingsSnapshot(
                 settings.SaveDataLoadMode,
-                settings.SaveDataLoadMode == EnvironmentState.DataLoadMode.Binary && settings.EnableEncryption,
+                encrypt,
                 compress,
                 settings.EnableSaveHistory,
-                Math.Max(0, settings.SaveHistoryLimit));
+                Math.Max(0, settings.SaveHistoryLimit),
+                encrypt ? settings.Password : null);
         }
 
         private static SaveSettingsAsset GetSettings()
@@ -1115,9 +1182,19 @@ namespace FinkFramework.Runtime.Save
             return true;
         }
 
-        private SemaphoreSlim GetTargetLock(string mainPath)
+        private const string GlobalLockKey = "global";
+
+        private static string GetSlotLockKey(int slotId) => $"slot:{slotId}";
+
+        private static string CaptureEncryptionPassword()
         {
-            return targetLocks.GetOrAdd(mainPath, _ => new SemaphoreSlim(1, 1));
+            SaveSettingsAsset settings = SaveSettingsRuntimeLoader.TryGet(out var loaded) ? loaded : null;
+            return settings != null ? settings.Password : null;
+        }
+
+        private SemaphoreSlim GetTargetLock(string lockKey)
+        {
+            return targetLocks.GetOrAdd(lockKey, _ => new SemaphoreSlim(1, 1));
         }
 
         private string GetGlobalMainPath() => Path.Combine(rootPath, GlobalFileStem + GetSaveExtension());
@@ -1162,19 +1239,22 @@ namespace FinkFramework.Runtime.Save
             public readonly bool Compress;
             public readonly bool EnableHistory;
             public readonly int HistoryLimit;
+            public readonly string EncryptionPassword;
 
             public SaveSettingsSnapshot(
                 EnvironmentState.DataLoadMode format,
                 bool encrypt,
                 bool compress,
                 bool enableHistory,
-                int historyLimit)
+                int historyLimit,
+                string encryptionPassword)
             {
                 Format = format;
                 Encrypt = encrypt;
                 Compress = compress;
                 EnableHistory = enableHistory;
                 HistoryLimit = historyLimit;
+                EncryptionPassword = encryptionPassword;
             }
         }
 
@@ -1185,7 +1265,7 @@ namespace FinkFramework.Runtime.Save
             private readonly Func<T, UniTask<SaveResult>> save;
             private readonly Action<SaveResult> onCompleted;
             private readonly CancellationTokenSource cancellation = new();
-            private bool disposed;
+            private int disposed;
 
             public AutoSaveHandle(
                 Func<T> capture,
@@ -1197,46 +1277,73 @@ namespace FinkFramework.Runtime.Save
                 this.interval = interval;
                 this.save = save;
                 this.onCompleted = onCompleted;
+                Application.quitting += HandleApplicationQuitting;
                 RunAsync().Forget();
             }
 
             public void Dispose()
             {
-                if (disposed)
+                if (Interlocked.Exchange(ref disposed, 1) != 0)
                     return;
 
-                disposed = true;
-                cancellation.Cancel();
-                cancellation.Dispose();
+                Application.quitting -= HandleApplicationQuitting;
+                try
+                {
+                    cancellation.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // RunAsync 已结束并释放了 CancellationTokenSource。
+                }
+            }
+
+            private void HandleApplicationQuitting()
+            {
+                Dispose();
             }
 
             private async UniTaskVoid RunAsync()
             {
                 CancellationToken token = cancellation.Token;
-                while (!token.IsCancellationRequested)
+                try
                 {
-                    try
+                    while (!token.IsCancellationRequested)
                     {
-                        await UniTask.Delay(interval, cancellationToken: token);
-                        await UniTask.SwitchToMainThread(token);
-                        T data = capture();
-                        SaveResult result = await save(data);
-                        await UniTask.SwitchToMainThread(token);
-                        Notify(result);
+                        try
+                        {
+                            await UniTask.Delay(interval, ignoreTimeScale: true, cancellationToken: token);
+                            await UniTask.SwitchToMainThread(token);
+                            T data = capture();
+                            SaveResult result = await save(data);
+                            if (token.IsCancellationRequested)
+                                break;
+
+                            await UniTask.SwitchToMainThread(token);
+                            if (!token.IsCancellationRequested)
+                                Notify(result);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            break;
+                        }
+                        catch (Exception exception)
+                        {
+                            if (token.IsCancellationRequested)
+                                break;
+
+                            LogUtil.Error("SaveSystem", $"自动存档失败：{exception.Message}");
+                            Notify(SaveResult.Failure(
+                                SaveOperationStatus.UnknownError,
+                                string.Empty,
+                                exception.Message,
+                                exception));
+                        }
                     }
-                    catch (OperationCanceledException)
-                    {
-                        break;
-                    }
-                    catch (Exception exception)
-                    {
-                        LogUtil.Error("SaveSystem", $"自动存档失败：{exception.Message}");
-                        Notify(SaveResult.Failure(
-                            SaveOperationStatus.UnknownError,
-                            string.Empty,
-                            exception.Message,
-                            exception));
-                    }
+                }
+                finally
+                {
+                    Application.quitting -= HandleApplicationQuitting;
+                    cancellation.Dispose();
                 }
             }
 

@@ -90,12 +90,23 @@ namespace FinkFramework.Runtime.Save
 
         public static string NormalizeFormerNames<T>(string json)
         {
-            JToken token = JToken.Parse(json);
+            return NormalizeFormerNamesToken<T>(json).ToString(Formatting.None);
+        }
+
+        internal static JToken NormalizeFormerNamesToken<T>(string json)
+        {
+            using var stringReader = new System.IO.StringReader(json);
+            using var jsonReader = new JsonTextReader(stringReader)
+            {
+                DateParseHandling = DateParseHandling.None,
+                FloatParseHandling = FloatParseHandling.Decimal
+            };
+            JToken token = JToken.Load(jsonReader);
             if (token.Type == JTokenType.Null)
                 throw new JsonSerializationException("存档根对象不能为 null。");
 
             NormalizeToken(typeof(T), token);
-            return token.ToString(Formatting.None);
+            return token;
         }
 
         private static string[] BuildValidationErrors(Type rootType)
@@ -141,6 +152,14 @@ namespace FinkFramework.Runtime.Save
                     null) == null)
             {
                 errors.Add($"{path} 的类型 {type.FullName} 必须提供无参构造函数");
+            }
+
+            if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(Dictionary<,>))
+            {
+                Type[] args = type.GetGenericArguments();
+                ValidateType(args[0], path + ".<Key>", errors, visited);
+                ValidateType(args[1], path + ".<Value>", errors, visited);
+                return;
             }
 
             if (TryGetElementType(type, out Type elementType))
@@ -248,6 +267,7 @@ namespace FinkFramework.Runtime.Save
             const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public;
             IEnumerable<MemberInfo> fields = type.GetFields(flags)
                 .Where(field => !field.IsStatic &&
+                                !field.IsInitOnly &&
                                 !field.IsDefined(typeof(NonSerializedAttribute), true) &&
                                 !field.IsDefined(typeof(JsonIgnoreAttribute), true));
             IEnumerable<MemberInfo> properties = type.GetProperties(flags)

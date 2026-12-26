@@ -18,7 +18,7 @@
         {
             "name": "com.unity.inputsystem",
             "expression": "",
-            "define": "ENABLE_INPUT_SYSTEM"
+            "define": "HAS_INPUT_SYSTEM_PACKAGE"
         },
         {
             "name": "com.unity.xr.interaction.toolkit",

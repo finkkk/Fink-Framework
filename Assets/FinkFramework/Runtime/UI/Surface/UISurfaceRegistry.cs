@@ -26,7 +26,9 @@ namespace FinkFramework.Runtime.UI.Surface
             if (surface == null || !surface.IsValid)
                 return false;
 
-            if (surfaces.ContainsKey(surface.Id) && !replace)
+            if (surfaces.TryGetValue(surface.Id, out UISurface existing)
+                && existing.IsValid
+                && !replace)
                 return false;
 
             surfaces[surface.Id] = surface;

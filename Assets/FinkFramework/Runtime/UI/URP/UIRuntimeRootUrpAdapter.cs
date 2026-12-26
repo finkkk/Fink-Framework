@@ -23,7 +23,8 @@ namespace FinkFramework.Runtime.UI.URP
 
             if (stackedMainCamera
                 && stackedMainCamera != mainCamera
-                && stackedMainCamera.TryGetComponent(out UniversalAdditionalCameraData previousMainData))
+                && stackedMainCamera.TryGetComponent(out UniversalAdditionalCameraData previousMainData)
+                && previousMainData.cameraStack != null)
             {
                 previousMainData.cameraStack.Remove(uiCamera);
             }
@@ -47,10 +48,12 @@ namespace FinkFramework.Runtime.UI.URP
                 return true;
             }
 
-            if (!mainCamera.TryGetComponent(out UniversalAdditionalCameraData mainData))
+            if (!mainCamera.TryGetComponent(out UniversalAdditionalCameraData mainData)
+                || mainData.renderType != CameraRenderType.Base
+                || mainData.cameraStack == null)
             {
                 Debug.LogWarning(
-                    "[FinkFramework] URP 相机栈配置已跳过：主相机缺少 UniversalAdditionalCameraData。",
+                    "[FinkFramework] URP 相机栈配置已跳过：主相机不是支持 CameraStack 的 Base Camera。",
                     mainCamera);
                 uiData.renderType = CameraRenderType.Base;
                 uiCamera.clearFlags = CameraClearFlags.SolidColor;

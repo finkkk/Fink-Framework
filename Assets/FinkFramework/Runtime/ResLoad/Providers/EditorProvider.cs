@@ -57,7 +57,7 @@ namespace FinkFramework.Runtime.ResLoad.Providers
         {
             foreach (var ext in TryExtensions)
             {
-                if (AssetDatabase.LoadAssetAtPath<Object>(path + ext))
+                if (AssetDatabase.GetMainAssetTypeAtPath(path + ext) != null)
                     return true;
             }
             return false;

@@ -169,7 +169,14 @@ namespace FinkFramework.Runtime.Settings.ScriptableObjects
         {
             string raw = string.IsNullOrWhiteSpace(value)
                 ? DefaultUIPanelScriptOutputSuffix
-                : value.Trim().Replace('\\', '/').Trim('/');
+                : value.Trim().Replace('\\', '/');
+            if (System.IO.Path.IsPathRooted(raw) || raw.StartsWith("/", System.StringComparison.Ordinal))
+            {
+                normalized = string.Empty;
+                error = $"脚本输出目录只能填写相对目录，例如：{DefaultUIPanelScriptOutputSuffix}";
+                return false;
+            }
+            raw = raw.Trim('/');
             string scriptRoot = GlobalSettingsAsset.NormalizeScriptRootDirectory(scriptRootDirectory);
             string legacyPrefix = $"Assets/{scriptRoot}";
 
@@ -207,7 +214,14 @@ namespace FinkFramework.Runtime.Settings.ScriptableObjects
         {
             string raw = string.IsNullOrWhiteSpace(value)
                 ? DefaultUIPanelPrefabOutputRelativePath
-                : value.Trim().Replace('\\', '/').Trim('/');
+                : value.Trim().Replace('\\', '/');
+            if (System.IO.Path.IsPathRooted(raw) || raw.StartsWith("/", System.StringComparison.Ordinal))
+            {
+                normalized = string.Empty;
+                error = $"预制体输出目录只能填写相对目录，例如：{DefaultUIPanelPrefabOutputRelativePath}";
+                return false;
+            }
+            raw = raw.Trim('/');
             if (raw.StartsWith("Assets/", System.StringComparison.OrdinalIgnoreCase))
                 raw = raw.Substring("Assets/".Length);
 
@@ -271,13 +285,15 @@ namespace FinkFramework.Runtime.Settings.ScriptableObjects
 
             string raw = string.IsNullOrWhiteSpace(value)
                 ? defaultValue
-                : value.Trim().Replace('\\', '/').Trim('/');
+                : value.Trim().Replace('\\', '/');
 
-            if (System.IO.Path.IsPathRooted(raw))
+            if (System.IO.Path.IsPathRooted(raw) || raw.StartsWith("/", System.StringComparison.Ordinal))
             {
                 error = $"{displayName}只能填写相对目录，例如：{defaultValue}";
                 return false;
             }
+
+            raw = raw.Trim('/');
 
             string[] segments = raw.Split('/');
             for (int i = 0; i < segments.Length; i++)

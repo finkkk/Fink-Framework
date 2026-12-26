@@ -26,9 +26,12 @@ namespace FinkFramework.Runtime.Data
     {
         private const string ManifestRelativePath = "FinkFramework_Data/data-manifest.json";
 
-        private static readonly Dictionary<Type, string> pathCache = new();
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<(Type, EnvironmentState.DataLoadMode), string> pathCache = new();
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> localInitLocks = new(StringComparer.OrdinalIgnoreCase);
         private static DataManifest manifestCache;
         private static bool manifestLoadAttempted;
+        private static System.Threading.Tasks.Task<DataManifest> manifestLoadTask;
+        private static readonly object manifestLoadLock = new();
 
         #region 默认数据
 
@@ -157,11 +160,21 @@ namespace FinkFramework.Runtime.Data
         {
             try
             {
-                relativePath ??= await FindRelativePathAsync<T>(cancellationToken);
+                DataManifestEntry manifestEntry = null;
+                if (string.IsNullOrEmpty(relativePath))
+                {
+                    manifestEntry = IsStreamingAssetsUri
+                        ? await FindManifestEntryAsync<T>(cancellationToken)
+                        : null;
+                    relativePath = manifestEntry?.relativePath;
+                    relativePath ??= await FindRelativePathAsync<T>(cancellationToken);
+                }
+
                 if (string.IsNullOrEmpty(relativePath))
                     return default;
 
-                string extension = GetRuntimeExtension();
+                // 使用清单中的实际扩展名，避免运行时设置与已打包数据不一致时读错文件。
+                string extension = manifestEntry?.extension ?? GetRuntimeExtension();
                 string fullPath = BuildFullPath(Application.persistentDataPath, relativePath, extension);
                 await EnsureLocalFileExistsAsync(relativePath, extension, cancellationToken);
 
@@ -202,7 +215,7 @@ namespace FinkFramework.Runtime.Data
                 string extension = GetRuntimeExtension();
                 string fullPath = BuildFullPath(Application.persistentDataPath, relativePath, extension);
                 PathUtil.EnsureDirectory(fullPath);
-                DataUtil.Save(fullPath, data);
+                DataUtil.SaveOrThrow(fullPath, data);
                 LogUtil.Success("DataFilesUtil", $"已保存本地数据：{relativePath}");
             }
             catch (Exception ex)
@@ -250,7 +263,13 @@ namespace FinkFramework.Runtime.Data
         {
             string root = Application.streamingAssetsPath.TrimEnd('/', '\\');
             string relative = PathUtil.NormalizePath(relativePath).TrimStart('/');
-            return root + "/" + relative;
+            if (!IsStreamingAssetsUri)
+                return root + "/" + relative;
+
+            string[] segments = relative.Split('/');
+            for (int i = 0; i < segments.Length; i++)
+                segments[i] = Uri.EscapeDataString(segments[i]);
+            return root + "/" + string.Join("/", segments);
         }
 
         private static async UniTask<byte[]> ReadStreamingBytesAsync(
@@ -298,11 +317,34 @@ namespace FinkFramework.Runtime.Data
             if (File.Exists(persistentPath))
                 return;
 
-            string relativeFile = BuildRelativeFilePath(relativePath, extension);
-            byte[] bytes = await ReadStreamingBytesAsync(relativeFile, cancellationToken);
-            PathUtil.EnsureDirectory(persistentPath);
-            await File.WriteAllBytesAsync(persistentPath, bytes, cancellationToken);
-            LogUtil.Info("DataFilesUtil", $"已初始化本地数据：{persistentPath}");
+            SemaphoreSlim gate = localInitLocks.GetOrAdd(persistentPath, _ => new SemaphoreSlim(1, 1));
+            await gate.WaitAsync(cancellationToken);
+            try
+            {
+                if (File.Exists(persistentPath))
+                    return;
+
+                string relativeFile = BuildRelativeFilePath(relativePath, extension);
+                byte[] bytes = await ReadStreamingBytesAsync(relativeFile, cancellationToken);
+                PathUtil.EnsureDirectory(persistentPath);
+                string tempPath = $"{persistentPath}.{Guid.NewGuid():N}.tmp";
+                try
+                {
+                    await File.WriteAllBytesAsync(tempPath, bytes, cancellationToken);
+                    if (!File.Exists(persistentPath))
+                        File.Move(tempPath, persistentPath);
+                }
+                finally
+                {
+                    if (File.Exists(tempPath))
+                        File.Delete(tempPath);
+                }
+                LogUtil.Info("DataFilesUtil", $"已初始化本地数据：{persistentPath}");
+            }
+            finally
+            {
+                gate.Release();
+            }
         }
 
         #endregion
@@ -316,7 +358,9 @@ namespace FinkFramework.Runtime.Data
         public static string FindRelativePath<T>()
         {
             Type type = typeof(T);
-            if (pathCache.TryGetValue(type, out string cached))
+            var settings = DataSettingsRuntimeLoader.Current;
+            var cacheKey = (type, settings.CurrentDataLoadMode);
+            if (pathCache.TryGetValue(cacheKey, out string cached))
                 return cached;
 
             if (IsStreamingAssetsUri)
@@ -326,7 +370,6 @@ namespace FinkFramework.Runtime.Data
             }
 
             string searchName = GetDataKey(type);
-            var settings = DataSettingsRuntimeLoader.Current;
             bool useJson = settings.CurrentDataLoadMode == EnvironmentState.DataLoadMode.Json;
             string folder = useJson
                 ? "FinkFramework_Data/DataJson"
@@ -335,7 +378,7 @@ namespace FinkFramework.Runtime.Data
             if (string.IsNullOrEmpty(extension))
                 return null;
 
-            string streamingRoot = PathUtil.NormalizePath(Application.streamingAssetsPath);
+            string streamingRoot = PathUtil.NormalizePath(Application.streamingAssetsPath).TrimEnd('/');
             string root = Path.Combine(streamingRoot, folder);
             if (!Directory.Exists(root))
                 return null;
@@ -351,8 +394,9 @@ namespace FinkFramework.Runtime.Data
 
             string normalized = PathUtil.NormalizePath(match);
             string relative = normalized[(streamingRoot.Length + 1)..];
-            pathCache[type] = Path.ChangeExtension(relative, null);
-            return pathCache[type];
+            string result = Path.ChangeExtension(relative, null);
+            pathCache[cacheKey] = result;
+            return result;
 
         }
 
@@ -363,7 +407,8 @@ namespace FinkFramework.Runtime.Data
             CancellationToken cancellationToken = default)
         {
             Type type = typeof(T);
-            if (pathCache.TryGetValue(type, out string cached))
+            var mode = DataSettingsRuntimeLoader.Current.CurrentDataLoadMode;
+            if (pathCache.TryGetValue((type, mode), out string cached))
                 return cached;
 
             if (!IsStreamingAssetsUri)
@@ -377,6 +422,7 @@ namespace FinkFramework.Runtime.Data
             CancellationToken cancellationToken)
         {
             Type type = typeof(T);
+            var mode = DataSettingsRuntimeLoader.Current.CurrentDataLoadMode;
             DataManifest manifest = await LoadManifestAsync(cancellationToken);
             if (manifest?.entries == null)
                 return null;
@@ -391,37 +437,65 @@ namespace FinkFramework.Runtime.Data
                 return null;
             }
 
-            pathCache[type] = entry.relativePath;
+            pathCache[(type, mode)] = entry.relativePath;
             return entry;
         }
 
         private static async UniTask<DataManifest> LoadManifestAsync(CancellationToken cancellationToken)
         {
-            if (manifestLoadAttempted)
-                return manifestCache;
+            System.Threading.Tasks.Task<DataManifest> task;
+            lock (manifestLoadLock)
+            {
+                if (manifestLoadAttempted)
+                    return manifestCache;
 
+                if (manifestLoadTask == null)
+                {
+                    var completion = new System.Threading.Tasks.TaskCompletionSource<DataManifest>(
+                        System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
+                    manifestLoadTask = completion.Task;
+                    RunLoadManifestAsync(completion).Forget();
+                }
+
+                task = manifestLoadTask;
+            }
+
+            return await task.AsUniTask().AttachExternalCancellation(cancellationToken);
+        }
+
+        private static async UniTaskVoid RunLoadManifestAsync(
+            System.Threading.Tasks.TaskCompletionSource<DataManifest> completion)
+        {
             try
             {
-                byte[] bytes = await ReadStreamingBytesAsync(ManifestRelativePath, cancellationToken);
+                byte[] bytes = await ReadStreamingBytesAsync(ManifestRelativePath, CancellationToken.None);
                 // UnityWebRequest 返回原始字节；兼容旧版本生成的 UTF-8 BOM 文件。
                 string json = Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF');
-                manifestCache = JsonUtility.FromJson<DataManifest>(json);
+                DataManifest parsed = JsonUtility.FromJson<DataManifest>(json);
 
-                if (manifestCache?.entries == null)
+                if (parsed?.entries == null)
                     throw new InvalidDataException("运行时数据清单内容为空或格式无效。");
 
-                // 只有成功解析后才标记，网络/解析失败可以通过“重新读取”重试。
-                manifestLoadAttempted = true;
-                return manifestCache;
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
+                lock (manifestLoadLock)
+                {
+                    // 只有成功解析后才标记，网络/解析失败可以通过“重新读取”重试。
+                    manifestCache = parsed;
+                    manifestLoadAttempted = true;
+                }
+                completion.TrySetResult(parsed);
             }
             catch (Exception ex)
             {
                 LogUtil.Error("DataFilesUtil", $"读取运行时数据清单失败：{ex.Message}");
-                return null;
+                completion.TrySetResult(null);
+            }
+            finally
+            {
+                lock (manifestLoadLock)
+                {
+                    if (manifestLoadTask == completion.Task)
+                        manifestLoadTask = null;
+                }
             }
         }
 
@@ -436,8 +510,12 @@ namespace FinkFramework.Runtime.Data
         public static void ClearCache()
         {
             pathCache.Clear();
-            manifestCache = null;
-            manifestLoadAttempted = false;
+            lock (manifestLoadLock)
+            {
+                manifestCache = null;
+                manifestLoadAttempted = false;
+                manifestLoadTask = null;
+            }
         }
 
         #endregion

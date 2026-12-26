@@ -35,6 +35,11 @@ namespace FinkFramework.Runtime.ResLoad.Providers
 #endif
             
             Type t = typeof(T);
+            if (!IsSupportedType(t))
+            {
+                LogUtil.Error("FileProvider", $"不支持加载类型: {t.Name}");
+                return null;
+            }
 
             if (!File.Exists(path))
             {
@@ -71,6 +76,11 @@ namespace FinkFramework.Runtime.ResLoad.Providers
 #endif
             
             Type t = typeof(T);
+            if (!IsSupportedType(t))
+            {
+                LogUtil.Error("FileProvider", $"不支持加载类型: {t.Name}");
+                return null;
+            }
 
             if (!File.Exists(path))
             {
@@ -90,6 +100,9 @@ namespace FinkFramework.Runtime.ResLoad.Providers
                 string url = new Uri(Path.GetFullPath(path)).AbsoluteUri;
 
                 using var req = UnityWebRequestMultimedia.GetAudioClip(url, audioType);
+                // streamAudio 必须在 SendWebRequest 之前设置。
+                if (req.downloadHandler is DownloadHandlerAudioClip audioHandler)
+                    audioHandler.streamAudio = false;
                 await req.SendWebRequest();
 
                 if (req.result != UnityWebRequest.Result.Success)
@@ -97,10 +110,6 @@ namespace FinkFramework.Runtime.ResLoad.Providers
                     LogUtil.Error("FileProvider",$"音频加载失败: {path} => {req.error}");
                     return null;
                 }
-
-                // 避免 streaming 造成 clip 引用失效
-                var handler = (DownloadHandlerAudioClip)req.downloadHandler;
-                handler.streamAudio = false;
 
                 var clip = DownloadHandlerAudioClip.GetContent(req);
                 if (!clip)
@@ -194,7 +203,15 @@ namespace FinkFramework.Runtime.ResLoad.Providers
         {
             return ConvertBytesSync<T>(bytes, realPath); // 其它类型同步解析足够快
         }
-        // WAV 同步解码（可安全在主线程执行）
+        private static bool IsSupportedType(Type t)
+        {
+            return t == typeof(TextAsset)
+                   || t == typeof(Texture2D)
+                   || t == typeof(AssetBundle)
+                   || t == typeof(AudioClip);
+        }
+
+        // WAV 同步解码（按 RIFF chunk 扫描 fmt / data，避免固定 44 字节偏移误读扩展头）
         private AudioClip CreateWavClip(byte[] wavData, string name)
         {
             if (wavData == null || wavData.Length < 44
@@ -205,27 +222,60 @@ namespace FinkFramework.Runtime.ResLoad.Providers
                 return null;
             }
 
-            int channels = BitConverter.ToInt16(wavData, 22);
-            int sampleRate = BitConverter.ToInt32(wavData, 24);
-            short bitsPerSample = BitConverter.ToInt16(wavData, 34);
-            const int headerSize = 44;
+            int channels = 0;
+            int sampleRate = 0;
+            short audioFormat = 0;
+            short bitsPerSample = 0;
+            int dataOffset = -1;
+            int dataSize = 0;
 
-            if (channels <= 0 || sampleRate <= 0 || bitsPerSample != 16 || wavData.Length <= headerSize)
+            int pos = 12;
+            while (pos + 8 <= wavData.Length)
+            {
+                string chunkId = System.Text.Encoding.ASCII.GetString(wavData, pos, 4);
+                int chunkSize = BitConverter.ToInt32(wavData, pos + 4);
+                if (chunkSize < 0 || pos + 8L + chunkSize > wavData.Length)
+                    break;
+
+                int bodyPos = pos + 8;
+                if (chunkId == "fmt " && chunkSize >= 16)
+                {
+                    audioFormat = BitConverter.ToInt16(wavData, bodyPos);
+                    channels = BitConverter.ToInt16(wavData, bodyPos + 2);
+                    sampleRate = BitConverter.ToInt32(wavData, bodyPos + 4);
+                    bitsPerSample = BitConverter.ToInt16(wavData, bodyPos + 14);
+                }
+                else if (chunkId == "data")
+                {
+                    dataOffset = bodyPos;
+                    dataSize = chunkSize;
+                }
+
+                pos = bodyPos + chunkSize + (chunkSize & 1);
+            }
+
+            if (audioFormat != 1 || channels <= 0 || sampleRate <= 0 || bitsPerSample != 16 || dataOffset < 0 || dataSize <= 0)
             {
                 LogUtil.Error("FileProvider", $"仅支持有效的 16-bit PCM WAV: {name}");
                 return null;
             }
 
-            int sampleCount = (wavData.Length - headerSize) / 2;
-            float[] floatData = new float[sampleCount];
-
-            for (int i = 0; i < sampleCount; i++)
+            int sampleCount = dataSize / 2;
+            int frameCount = sampleCount / channels;
+            if (frameCount <= 0)
             {
-                short sample = BitConverter.ToInt16(wavData, headerSize + i * 2);
+                LogUtil.Error("FileProvider", $"WAV 采样帧数无效: {name}");
+                return null;
+            }
+
+            float[] floatData = new float[frameCount * channels];
+            for (int i = 0; i < floatData.Length; i++)
+            {
+                short sample = BitConverter.ToInt16(wavData, dataOffset + i * 2);
                 floatData[i] = sample / 32768f;
             }
 
-            AudioClip clip = AudioClip.Create(name, sampleCount / channels, channels, sampleRate, false);
+            AudioClip clip = AudioClip.Create(name, frameCount, channels, sampleRate, false);
             clip.SetData(floatData, 0);
             return clip;
         }

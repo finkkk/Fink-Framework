@@ -16,10 +16,11 @@ namespace FinkFramework.Editor.Modules.Settings.Providers
             // 关键：路径不带子项 → 点击父节点时进入 Overview 页
             return new OverviewProvider("Project/Fink Framework", SettingsScope.Project)
             {
-                keywords = new[] 
-                { 
+                keywords = new[]
+                {
                     "Fink", "Framework", "Overview", "Settings",
-                    "Pipeline", "Data", "UI", "AES", "Encryption"
+                    "Pipeline", "Data", "Save", "Resources", "AssetBundle", "Addressables",
+                    "UI", "Input", "Audio", "Localization", "AES", "Encryption"
                 }
             };
         }
@@ -65,10 +66,11 @@ namespace FinkFramework.Editor.Modules.Settings.Providers
             EditorGUILayout.LabelField(
                 "Fink Framework 是一个模块化 Unity 游戏框架，旨在提供：\n\n" +
                 "• 数据驱动工作流（Excel → C# → JSON → Binary）\n" +
-                "• 可插拔式资源加载系统（Resources / Web / AB 可扩展）\n" +
-                "• 多层级 UI 架构与 VR 适配支持\n" +
-                "• 统一的加密系统、运行时环境状态管理、工具面板\n" +
-                "• 可视化的 Project Settings 统一配置\n\n" +
+                "• 强类型存档系统（多槽位 / 全局存档 / 历史备份 / 压缩与独立 AES 加密）\n" +
+                "• 可插拔式资源加载系统（Resources / AssetBundle / Addressables / File / Web / Editor）\n" +
+                "• 多层级 UI 架构（Surface / 模态 / 安全区 / 过渡 / 调试器）\n" +
+                "• 双后端输入系统、音频系统、本地化系统与核心运行工具\n" +
+                "• 可视化的 Project Settings 统一配置与模块开关\n\n" +
                 "框架目标是提供清晰、规范、可扩展、高可维护性的工程结构。",
                 FFEditorStyles.Description);
 
@@ -79,9 +81,14 @@ namespace FinkFramework.Editor.Modules.Settings.Providers
             GUILayout.Space(4);
 
             EditorGUILayout.LabelField(
-                "• Environment（环境配置）\n" +
-                "• UI Settings（UI 配置）\n" +
-                "• Data Pipeline（数据配置，包含二进制加密）",
+                "• 00 Framework（全局配置与模块开关）\n" +
+                "• 10 Data Pipeline（数据管线配置，含二进制加密）\n" +
+                "• 11 Save System（存档系统配置，含独立加密与压缩）\n" +
+                "• Resource Backend（资源后端配置：Resources / AssetBundle / Addressables / Custom）\n" +
+                "• UI Settings（UI 系统配置）\n" +
+                "• Input System（输入系统配置）\n" +
+                "• Audio（音频系统配置）\n" +
+                "• Localization（本地化系统配置）",
                 FFEditorStyles.Description);
 
             GUILayout.Space(14);

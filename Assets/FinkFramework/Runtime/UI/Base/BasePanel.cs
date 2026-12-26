@@ -178,10 +178,12 @@ namespace FinkFramework.Runtime.UI.Base
             if (IsSelectableUsable(preferred))
                 return preferred;
 
-            foreach (Selectable selectable in GetComponentsInChildren<Selectable>(true))
+            var selectables = new List<Selectable>(16);
+            GetComponentsInChildren(true, selectables);
+            for (int i = 0; i < selectables.Count; i++)
             {
-                if (IsSelectableUsable(selectable))
-                    return selectable;
+                if (IsSelectableUsable(selectables[i]))
+                    return selectables[i];
             }
 
             return null;
@@ -208,42 +210,54 @@ namespace FinkFramework.Runtime.UI.Base
             controls.Clear();
             warnedControlLookups.Clear();
 
-            RegisterControls<Button>();
-            RegisterControls<Toggle>();
-            RegisterControls<Slider>();
-            RegisterControls<Scrollbar>();
-            RegisterControls<InputField>();
-            RegisterControls<TMP_InputField>();
-            RegisterControls<Dropdown>();
-            RegisterControls<TMP_Dropdown>();
-            RegisterControls<ScrollRect>();
-            RegisterControls<ToggleGroup>();
-            RegisterControls<Text>();
-            RegisterControls<TextMeshProUGUI>();
-            RegisterControls<Image>();
-            RegisterControls<RawImage>();
-            RegisterControls<VerticalLayoutGroup>();
-            RegisterControls<HorizontalLayoutGroup>();
-            RegisterControls<GridLayoutGroup>();
+            // 单次遍历全部 UIBehaviour，替代原先 17 次独立 GetComponentsInChildren<T>(true) 扫描与数组分配。
+            var behaviours = new List<UIBehaviour>(32);
+            GetComponentsInChildren(true, behaviours);
+
+            for (int i = 0; i < behaviours.Count; i++)
+            {
+                UIBehaviour behaviour = behaviours[i];
+                if (!behaviour)
+                    continue;
+
+                string controlName = behaviour.gameObject.name;
+                if (behaviour is Button btn) RegisterControl(typeof(Button), btn, controlName, true);
+                if (behaviour is Toggle toggle) RegisterControl(typeof(Toggle), toggle, controlName, true);
+                if (behaviour is Slider slider) RegisterControl(typeof(Slider), slider, controlName, true);
+                if (behaviour is Scrollbar scrollbar) RegisterControl(typeof(Scrollbar), scrollbar, controlName, false);
+                if (behaviour is InputField input) RegisterControl(typeof(InputField), input, controlName, true);
+                if (behaviour is TMP_InputField tmpInput) RegisterControl(typeof(TMP_InputField), tmpInput, controlName, true);
+                if (behaviour is Dropdown dropdown) RegisterControl(typeof(Dropdown), dropdown, controlName, false);
+                if (behaviour is TMP_Dropdown tmpDropdown) RegisterControl(typeof(TMP_Dropdown), tmpDropdown, controlName, false);
+                if (behaviour is ScrollRect scrollRect) RegisterControl(typeof(ScrollRect), scrollRect, controlName, false);
+                if (behaviour is ToggleGroup toggleGroup) RegisterControl(typeof(ToggleGroup), toggleGroup, controlName, false);
+                if (behaviour is Text text) RegisterControl(typeof(Text), text, controlName, false);
+                if (behaviour is TextMeshProUGUI tmpText) RegisterControl(typeof(TextMeshProUGUI), tmpText, controlName, false);
+                if (behaviour is Image image) RegisterControl(typeof(Image), image, controlName, false);
+                if (behaviour is RawImage rawImage) RegisterControl(typeof(RawImage), rawImage, controlName, false);
+                if (behaviour is VerticalLayoutGroup vLayout) RegisterControl(typeof(VerticalLayoutGroup), vLayout, controlName, false);
+                if (behaviour is HorizontalLayoutGroup hLayout) RegisterControl(typeof(HorizontalLayoutGroup), hLayout, controlName, false);
+                if (behaviour is GridLayoutGroup gLayout) RegisterControl(typeof(GridLayoutGroup), gLayout, controlName, false);
+            }
         }
 
-        private void RegisterControls<T>() where T : UIBehaviour
+        private void RegisterControl(Type type, UIBehaviour control, string controlName, bool bindEvent)
         {
-            var typedControls = new Dictionary<string, List<UIBehaviour>>(StringComparer.Ordinal);
-            controls[typeof(T)] = typedControls;
-
-            foreach (T control in GetComponentsInChildren<T>(true))
+            if (!controls.TryGetValue(type, out Dictionary<string, List<UIBehaviour>> typedControls))
             {
-                string controlName = control.gameObject.name;
-                if (!typedControls.TryGetValue(controlName, out List<UIBehaviour> matches))
-                {
-                    matches = new List<UIBehaviour>();
-                    typedControls.Add(controlName, matches);
-                }
-
-                matches.Add(control);
-                BindBuiltInEvent(control, controlName);
+                typedControls = new Dictionary<string, List<UIBehaviour>>(StringComparer.Ordinal);
+                controls[type] = typedControls;
             }
+
+            if (!typedControls.TryGetValue(controlName, out List<UIBehaviour> matches))
+            {
+                matches = new List<UIBehaviour>();
+                typedControls.Add(controlName, matches);
+            }
+
+            matches.Add(control);
+            if (bindEvent)
+                BindBuiltInEvent(control, controlName);
         }
 
         private void BindBuiltInEvent(UIBehaviour control, string controlName)

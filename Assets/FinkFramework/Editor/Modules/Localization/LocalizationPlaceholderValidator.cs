@@ -12,8 +12,8 @@ namespace FinkFramework.Editor.Modules.Localization
     /// </summary>
     public static class LocalizationPlaceholderValidator
     {
-        private static readonly Regex PlaceholderPattern = new Regex(
-            @"\{(?<name>[A-Za-z_][A-Za-z0-9_.-]*|[0-9]+)(?<format>:[^{}]+)?\}",
+        private static readonly Regex PlaceholderBodyPattern = new Regex(
+            @"^(?<name>[A-Za-z_][A-Za-z0-9_.-]*|[0-9]+)(?<format>:[^{}]+)?$",
             RegexOptions.Compiled);
 
         /// <summary>
@@ -108,19 +108,58 @@ namespace FinkFramework.Editor.Modules.Localization
         {
             signature = new List<string>();
             error = null;
-            MatchCollection matches = PlaceholderPattern.Matches(text ?? string.Empty);
+            string value = text ?? string.Empty;
 
-            for (int i = 0; i < matches.Count; i++)
+            // 单遍左到右扫描：{{ 与 }} 始终视为转义字面量，与运行时 Formatter 保持一致（正确支持 {{name}} 与 {{{0}}}）。
+            for (int i = 0; i < value.Length; i++)
             {
-                Match match = matches[i];
-                string name = match.Groups["name"].Value;
-                signature.Add(int.TryParse(name, out int index) ? $"#{index}" : name);
-            }
+                char ch = value[i];
+                if (ch == '{')
+                {
+                    if (i + 1 < value.Length && value[i + 1] == '{')
+                    {
+                        i++;
+                        continue;
+                    }
 
-            if (HasUnmatchedBrace(text, matches))
-            {
-                error = "发现无法识别或未闭合的占位符。";
-                return false;
+                    int closeIndex = value.IndexOf('}', i + 1);
+                    if (closeIndex < 0)
+                    {
+                        error = "发现未闭合的占位符。";
+                        return false;
+                    }
+
+                    string body = value.Substring(i + 1, closeIndex - i - 1);
+                    Match match = PlaceholderBodyPattern.Match(body);
+                    if (!match.Success)
+                    {
+                        error = $"发现无法识别的占位符：{{{body}}}";
+                        return false;
+                    }
+
+                    string name = match.Groups["name"].Value;
+                    signature.Add(int.TryParse(
+                        name,
+                        System.Globalization.NumberStyles.None,
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        out int index)
+                        ? $"#{index}"
+                        : name);
+                    i = closeIndex;
+                    continue;
+                }
+
+                if (ch == '}')
+                {
+                    if (i + 1 < value.Length && value[i + 1] == '}')
+                    {
+                        i++;
+                        continue;
+                    }
+
+                    error = "发现无法识别或未闭合的占位符。";
+                    return false;
+                }
             }
 
             bool hasNamed = signature.Any(item => !item.StartsWith("#", StringComparison.Ordinal));
@@ -133,50 +172,6 @@ namespace FinkFramework.Editor.Modules.Localization
 
             signature.Sort(StringComparer.Ordinal);
             return true;
-        }
-
-        /// <summary>
-        /// 找出没有被占位符正则覆盖的花括号字符。
-        /// </summary>
-        private static bool HasUnmatchedBrace(string text, MatchCollection matches)
-        {
-            string value = text ?? string.Empty;
-            for (int index = 0; index < value.Length; index++)
-            {
-                // {{ 和 }} 是格式化文本中的转义字面量，不参与占位符匹配。
-                if ((value[index] == '{' || value[index] == '}')
-                    && index + 1 < value.Length
-                    && value[index + 1] == value[index])
-                {
-                    index++;
-                    continue;
-                }
-
-                if (value[index] != '{')
-                    continue;
-
-                if (!matches.Any(match => index >= match.Index && index < match.Index + match.Length))
-                    return true;
-            }
-
-            for (int index = 0; index < value.Length; index++)
-            {
-                if ((value[index] == '{' || value[index] == '}')
-                    && index + 1 < value.Length
-                    && value[index + 1] == value[index])
-                {
-                    index++;
-                    continue;
-                }
-
-                if (value[index] != '}')
-                    continue;
-
-                if (!matches.Any(match => index >= match.Index && index < match.Index + match.Length))
-                    return true;
-            }
-
-            return false;
         }
 
         /// <summary>

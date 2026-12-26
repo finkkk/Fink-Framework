@@ -66,46 +66,6 @@ namespace FinkFramework.Runtime.Save
         private const int MaxPayloadLength = 512 * 1024 * 1024;
         private const int MaxContainerOverhead = 64 * 1024;
 
-        public static byte[] Pack<T>(
-            T data,
-            EnvironmentState.DataLoadMode format,
-            bool encrypted,
-            long generation,
-            DateTime savedUtc)
-        {
-            return Pack(data, format, encrypted, false, generation, savedUtc);
-        }
-
-        public static byte[] Pack<T>(
-            T data,
-            EnvironmentState.DataLoadMode format,
-            bool encrypted,
-            bool compressed,
-            long generation,
-            DateTime savedUtc)
-        {
-            byte[] payload = DataUtil.SerializeSaveValue(data, format, encrypted, compressed);
-            return PackPayload(
-                payload,
-                format,
-                encrypted,
-                compressed,
-                generation,
-                savedUtc,
-                typeof(T).FullName ?? typeof(T).Name);
-        }
-
-        public static byte[] PackPayload(
-            byte[] payload,
-            EnvironmentState.DataLoadMode format,
-            bool encrypted,
-            long generation,
-            DateTime savedUtc,
-            string dataType)
-        {
-            return PackPayload(payload, format, encrypted, false, generation, savedUtc, dataType);
-        }
-
         public static byte[] PackPayload(
             byte[] payload,
             EnvironmentState.DataLoadMode format,
@@ -147,7 +107,10 @@ namespace FinkFramework.Runtime.Save
             return stream.ToArray();
         }
 
-        public static T Unpack<T>(byte[] container, out SaveFileHeader header)
+        public static T Unpack<T>(
+            byte[] container,
+            out SaveFileHeader header,
+            string encryptionPassword = null)
         {
             byte[] payload = ReadPayload(container, out header);
             string expectedType = typeof(T).FullName ?? typeof(T).Name;
@@ -162,28 +125,110 @@ namespace FinkFramework.Runtime.Save
                 payload,
                 header.Format,
                 header.Encrypted,
-                header.Compressed);
+                header.Compressed,
+                encryptionPassword);
         }
 
         public static SaveFileHeader ReadHeader(string path)
         {
-            byte[] bytes = File.ReadAllBytes(path);
-            ReadPayload(bytes, out SaveFileHeader header);
+            using var stream = new FileStream(
+                path,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read,
+                4096);
+            if (stream.Length == 0)
+                throw new InvalidDataException("存档文件过短或内容为空。");
+            if (stream.Length > MaxPayloadLength + MaxContainerOverhead)
+                throw new InvalidDataException("存档文件超过允许的最大尺寸。");
 
-            // 裸 JSON 没有外层容器头；读取文件元数据时用文件时间补足展示信息。
-            if (header is { Format: EnvironmentState.DataLoadMode.Json, Generation: 0 } &&
-                string.IsNullOrEmpty(header.DataType))
+            bool isContainer = false;
+            if (stream.Length >= sizeof(uint))
             {
-                header = new SaveFileHeader(
-                    header.Format,
-                    header.Encrypted,
-                    header.Compressed,
-                    header.Generation,
-                    File.GetLastWriteTimeUtc(path),
-                    header.DataType);
+                Span<byte> magicBytes = stackalloc byte[sizeof(uint)];
+                int read = stream.Read(magicBytes);
+                isContainer = read == sizeof(uint) && BitConverter.ToUInt32(magicBytes) == Magic;
             }
 
-            return header;
+            if (!isContainer)
+            {
+                stream.Seek(0, SeekOrigin.Begin);
+                try
+                {
+                    using var sr = new StreamReader(stream, new UTF8Encoding(false, true), true, 4096, true);
+                    using var jr = new Newtonsoft.Json.JsonTextReader(sr);
+                    bool hasToken = false;
+                    while (jr.Read())
+                        hasToken = true;
+                    if (!hasToken)
+                        throw new InvalidDataException("不是有效的 JSON 存档文件。");
+                }
+                catch (Exception exception) when (
+                    exception is DecoderFallbackException ||
+                    exception is Newtonsoft.Json.JsonException ||
+                    exception is ArgumentException)
+                {
+                    throw new InvalidDataException("不是有效的 JSON 存档文件。", exception);
+                }
+
+                return new SaveFileHeader(
+                    EnvironmentState.DataLoadMode.Json,
+                    false,
+                    false,
+                    0,
+                    File.GetLastWriteTimeUtc(path),
+                    string.Empty);
+            }
+
+            if (stream.Length < 64)
+                throw new InvalidDataException("存档文件过短或内容为空。");
+
+            using var reader = new BinaryReader(stream, Encoding.UTF8, true);
+            byte version = reader.ReadByte();
+            if (version != ContainerVersion)
+                throw new InvalidDataException($"不支持的存档容器版本：{version}。");
+
+            byte rawFormat = reader.ReadByte();
+            if (!Enum.IsDefined(typeof(EnvironmentState.DataLoadMode), (int)rawFormat))
+                throw new InvalidDataException($"未知的数据格式：{rawFormat}。");
+
+            byte flags = reader.ReadByte();
+            const byte knownFlags = EncryptedFlag | CompressedFlag;
+            if ((flags & ~knownFlags) != 0)
+                throw new InvalidDataException($"存档包含未知标记：0x{flags:X2}。");
+
+            byte reserved = reader.ReadByte();
+            if (reserved != 0)
+                throw new InvalidDataException("存档保留字段无效。");
+
+            long generation = reader.ReadInt64();
+            long ticks = reader.ReadInt64();
+            string dataType = reader.ReadString();
+            int payloadLength = reader.ReadInt32();
+            if (payloadLength <= 0 || payloadLength > MaxPayloadLength)
+                throw new InvalidDataException($"非法的 Payload 长度：{payloadLength}。");
+
+            long remaining = stream.Length - stream.Position;
+            if (remaining < ChecksumLength || remaining - ChecksumLength != payloadLength)
+                throw new InvalidDataException("存档 Payload 长度与文件头不一致。");
+
+            DateTime savedUtc;
+            try
+            {
+                savedUtc = new DateTime(ticks, DateTimeKind.Utc);
+            }
+            catch (ArgumentOutOfRangeException exception)
+            {
+                throw new InvalidDataException("存档时间信息无效。", exception);
+            }
+
+            return new SaveFileHeader(
+                (EnvironmentState.DataLoadMode)rawFormat,
+                (flags & EncryptedFlag) != 0,
+                (flags & CompressedFlag) != 0,
+                generation,
+                savedUtc,
+                dataType);
         }
 
         public static void ValidateContainer(byte[] container)
@@ -247,28 +292,58 @@ namespace FinkFramework.Runtime.Save
 
                 if (File.Exists(mainPath))
                 {
+                    int effectiveHistoryLimit = keepHistory ? Math.Max(0, historyLimit) : 0;
+                    string previousBackupTemp = null;
                     try
                     {
-                        RotateBackups(backupPath, keepHistory ? Math.Max(0, historyLimit) : 0);
+                        // 先暂存当前即时备份，直到 ReplaceExisting 成功后再轮转历史备份；
+                        // 这样即使主文件替换失败，已有历史代数也不会被提前覆盖丢失。
+                        if (effectiveHistoryLimit > 0 && File.Exists(backupPath))
+                        {
+                            previousBackupTemp = Path.Combine(
+                                Path.GetDirectoryName(backupPath) ?? string.Empty,
+                                $"{Path.GetFileName(backupPath)}.{Guid.NewGuid():N}.bak_tmp");
+                            File.Copy(backupPath, previousBackupTemp, true);
+                        }
                     }
                     catch (Exception exception)
                     {
+                        DeleteIfExists(previousBackupTemp);
                         throw new SaveCommitException(
                             SaveOperationStatus.BackupFailed,
-                            "存档历史备份轮换失败。",
+                            "存档即时备份暂存失败。",
                             exception);
                     }
 
                     try
                     {
-                        ReplaceExisting(tempPath, mainPath, backupPath);
+                        try
+                        {
+                            ReplaceExisting(tempPath, mainPath, backupPath);
+                        }
+                        catch (Exception exception)
+                        {
+                            throw new SaveCommitException(
+                                SaveOperationStatus.ReplaceFailed,
+                                "存档主文件替换失败。",
+                                exception);
+                        }
+
+                        try
+                        {
+                            RotateBackupsAfterReplace(backupPath, previousBackupTemp, effectiveHistoryLimit);
+                        }
+                        catch (Exception exception)
+                        {
+                            // 主文件已原子提交成功，历史轮转失败只告警而不回滚/误报主保存失败。
+                            LogUtil.Warn(
+                                "SaveSystem",
+                                $"存档主文件已提交，但历史备份轮转失败：{exception.Message}");
+                        }
                     }
-                    catch (Exception exception)
+                    finally
                     {
-                        throw new SaveCommitException(
-                            SaveOperationStatus.ReplaceFailed,
-                            "存档主文件替换失败。",
-                            exception);
+                        DeleteIfExists(previousBackupTemp);
                     }
                 }
                 else
@@ -327,11 +402,9 @@ namespace FinkFramework.Runtime.Save
                 .Select(item => item.Path)
                 .ToList();
 
-            // 兼容旧版的 Slot_x/History 目录。
-            string legacyHistoryDirectory = Path.Combine(
-                Path.GetDirectoryName(mainPath) ?? string.Empty,
-                "History");
-            if (Directory.Exists(legacyHistoryDirectory))
+            // 仅在旧版嵌套目录（Slots/Slot_N/main.save 或 Global/global.save）下兼容 History 子目录，
+            // 防止新扁平布局中所有槽位共享 slot/History。
+            if (TryGetLegacyHistoryDirectory(mainPath, out string legacyHistoryDirectory))
             {
                 result.AddRange(Directory.GetFiles(legacyHistoryDirectory, "*", SearchOption.TopDirectoryOnly)
                     .Where(path => !path.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
@@ -344,10 +417,7 @@ namespace FinkFramework.Runtime.Save
         public static IReadOnlyList<SaveHistoryInfo> GetHistory(string mainPath, string backupPath)
         {
             var historyPaths = GetDirectBackupPaths(backupPath, includeImmediate: false).ToList();
-            string legacyHistoryDirectory = Path.Combine(
-                Path.GetDirectoryName(mainPath) ?? string.Empty,
-                "History");
-            if (Directory.Exists(legacyHistoryDirectory))
+            if (TryGetLegacyHistoryDirectory(mainPath, out string legacyHistoryDirectory))
             {
                 historyPaths.AddRange(Directory.GetFiles(legacyHistoryDirectory, "*", SearchOption.TopDirectoryOnly)
                     .Where(path => !path.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
@@ -384,23 +454,48 @@ namespace FinkFramework.Runtime.Save
         public static bool IsHistoryPath(string mainPath, string backupPath, string historyPath)
         {
             string fullHistoryPath = Path.GetFullPath(historyPath);
+            string ext = Path.GetExtension(fullHistoryPath);
+            if (string.Equals(ext, ".tmp", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            if (TryGetLegacyHistoryDirectory(mainPath, out string legacyHistoryDirectory))
+            {
+                string fullLegacyDir = Path.GetFullPath(legacyHistoryDirectory);
+                if (string.Equals(Path.GetDirectoryName(fullHistoryPath), fullLegacyDir, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+
             string directDirectory = Path.GetFullPath(Path.GetDirectoryName(backupPath) ?? string.Empty);
-            string historyDirectory = Path.GetFullPath(Path.Combine(
-                Path.GetDirectoryName(mainPath) ?? string.Empty,
-                "History"));
-
-            if (fullHistoryPath.StartsWith(historyDirectory.TrimEnd(
-                    Path.DirectorySeparatorChar,
-                    Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar,
-                    StringComparison.OrdinalIgnoreCase))
-                return true;
-
             if (!string.Equals(Path.GetDirectoryName(fullHistoryPath), directDirectory, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            string expectedExt = Path.GetExtension(backupPath);
+            if (!string.Equals(ext, expectedExt, StringComparison.OrdinalIgnoreCase))
                 return false;
 
             string fileName = Path.GetFileNameWithoutExtension(fullHistoryPath);
             string backupStem = Path.GetFileNameWithoutExtension(backupPath);
             return TryGetBackupIndex(fileName, backupStem, out int index) && index > 0;
+        }
+
+        private static bool TryGetLegacyHistoryDirectory(string mainPath, out string directory)
+        {
+            directory = string.Empty;
+            if (string.IsNullOrEmpty(mainPath))
+                return false;
+
+            string fileName = Path.GetFileName(mainPath);
+            bool isLegacyMain = string.Equals(fileName, "main.save", StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(fileName, "global.save", StringComparison.OrdinalIgnoreCase);
+            if (!isLegacyMain)
+                return false;
+
+            string candidate = Path.Combine(Path.GetDirectoryName(mainPath) ?? string.Empty, "History");
+            if (!Directory.Exists(candidate))
+                return false;
+
+            directory = candidate;
+            return true;
         }
 
         private static byte[] ReadPayload(byte[] container, out SaveFileHeader header)
@@ -504,6 +599,21 @@ namespace FinkFramework.Runtime.Save
             return payload;
         }
 
+        private static void DeleteIfExists(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+                return;
+
+            try
+            {
+                File.Delete(path);
+            }
+            catch (Exception exception)
+            {
+                LogUtil.Warn("SaveSystem", $"存档临时文件清理失败：{path} → {exception.Message}");
+            }
+        }
+
         private static void ReplaceExisting(string tempPath, string mainPath, string backupPath)
         {
             try
@@ -523,7 +633,10 @@ namespace FinkFramework.Runtime.Save
             File.Move(tempPath, mainPath);
         }
 
-        private static void RotateBackups(string backupPath, int historyLimit)
+        private static void RotateBackupsAfterReplace(
+            string backupPath,
+            string previousBackupTemp,
+            int historyLimit)
         {
             string directory = Path.GetDirectoryName(backupPath) ?? string.Empty;
             if (!Directory.Exists(directory))
@@ -536,7 +649,7 @@ namespace FinkFramework.Runtime.Save
                 return;
             }
 
-            for (int index = historyLimit; index >= 1; index--)
+            for (int index = historyLimit; index >= 2; index--)
             {
                 string source = GetNumberedBackupPath(backupPath, index - 1);
                 string target = GetNumberedBackupPath(backupPath, index);
@@ -545,6 +658,12 @@ namespace FinkFramework.Runtime.Save
                 else if (File.Exists(target))
                     File.Delete(target);
             }
+
+            string firstHistory = GetNumberedBackupPath(backupPath, 1);
+            if (!string.IsNullOrEmpty(previousBackupTemp) && File.Exists(previousBackupTemp))
+                File.Copy(previousBackupTemp, firstHistory, true);
+            else if (File.Exists(firstHistory))
+                File.Delete(firstHistory);
 
             foreach (string path in GetDirectBackupPaths(backupPath, includeImmediate: false))
             {
@@ -604,7 +723,11 @@ namespace FinkFramework.Runtime.Save
                 !fileName.StartsWith(backupStem, StringComparison.OrdinalIgnoreCase))
                 return false;
 
-            return int.TryParse(fileName.Substring(backupStem.Length), out index) && index > 0;
+            return int.TryParse(
+                fileName.Substring(backupStem.Length),
+                System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out index) && index > 0;
         }
 
         private static byte[] ComputeChecksum(byte[] payload)

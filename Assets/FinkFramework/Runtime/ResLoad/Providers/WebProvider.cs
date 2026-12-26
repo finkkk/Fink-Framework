@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using Cysharp.Threading.Tasks;
 using FinkFramework.Runtime.ResLoad.Base;
@@ -47,6 +47,7 @@ namespace FinkFramework.Runtime.ResLoad.Providers
                 LogUtil.Error("WebProvider",$"不支持的资源类型: {t.Name}");
                 return null;
             }
+            req.timeout = 30;
             try
             {
                 // 记录请求（用于进度条）。
@@ -88,10 +89,14 @@ namespace FinkFramework.Runtime.ResLoad.Providers
             if (t == typeof(AudioClip))
             {
                 AudioType type = GetAudioTypeFromExtension(url);
-                return UnityWebRequestMultimedia.GetAudioClip(url, type);
+                var audioReq = UnityWebRequestMultimedia.GetAudioClip(url, type);
+                // streamAudio 必须在 SendWebRequest 之前设置才生效。
+                if (audioReq.downloadHandler is DownloadHandlerAudioClip audioHandler)
+                    audioHandler.streamAudio = false;
+                return audioReq;
             }
 
-            if (t == typeof(TextAsset) || t == typeof(byte[]))
+            if (t == typeof(TextAsset))
                 return UnityWebRequest.Get(url);
 
             return null;
@@ -123,9 +128,6 @@ namespace FinkFramework.Runtime.ResLoad.Providers
             // AudioClip
             if (t == typeof(AudioClip))
             {
-                var handler = (DownloadHandlerAudioClip)req.downloadHandler;
-                handler.streamAudio = false;
-
                 var clip = DownloadHandlerAudioClip.GetContent(req);
                 if (!clip)
                     return null;
@@ -138,12 +140,6 @@ namespace FinkFramework.Runtime.ResLoad.Providers
             {
                 string text = req.downloadHandler.text;
                 return new TextAsset(text) as T;
-            }
-
-            // byte[]
-            if (t == typeof(byte[]))
-            {
-                return req.downloadHandler.data as T;
             }
 
             LogUtil.Error("WebProvider",$"不支持的解析类型: {t.Name}");
@@ -185,7 +181,19 @@ namespace FinkFramework.Runtime.ResLoad.Providers
         /// </summary>
         private AudioType GetAudioTypeFromExtension(string url)
         {
-            string ext = System.IO.Path.GetExtension(url).ToLowerInvariant();
+            string pathPart = url ?? string.Empty;
+            if (Uri.TryCreate(url, UriKind.Absolute, out Uri uri))
+            {
+                pathPart = uri.AbsolutePath;
+            }
+            else
+            {
+                int queryIdx = pathPart.IndexOfAny(new[] { '?', '#' });
+                if (queryIdx >= 0)
+                    pathPart = pathPart[..queryIdx];
+            }
+
+            string ext = System.IO.Path.GetExtension(pathPart).ToLowerInvariant();
 
             return ext switch
             {

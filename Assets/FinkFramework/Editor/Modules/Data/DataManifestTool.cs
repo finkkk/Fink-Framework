@@ -102,10 +102,9 @@ namespace FinkFramework.Editor.Modules.Data
         /// </summary>
         internal static string GetDataKey(string fileName)
         {
-            string rawKey = fileName.EndsWith("Container", StringComparison.OrdinalIgnoreCase)
-                ? fileName[..^9]
-                : fileName;
-            return TextsUtil.ToPascalCase(rawKey);
+            // 文件名本身来自 Excel 表名，不含 C# 容器类后缀 "Container"；
+            // 与 DataFilesUtil.GetDataKey 保持一致，避免 loot_container.xlsx 被误裁成 "Loot_"。
+            return TextsUtil.ToPascalCase(fileName);
         }
 
         private static string ComputeHash(string path)

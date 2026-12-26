@@ -1,5 +1,4 @@
 ﻿using System;
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Linq;
 using FinkFramework.Runtime.Environments;
@@ -12,16 +11,10 @@ namespace FinkFramework.Runtime.Utils
 {
     public static class LogUtil
     {
-        private static readonly ConcurrentDictionary<int, string> _callerCache = new();
-
         #region 工具辅助方法
 
         private static string GetCallerClassName()
         {
-            int hash = Environment.StackTrace.GetHashCode(); // 用栈签名简易做缓存Key
-            if (_callerCache.TryGetValue(hash, out string cached))
-                return cached;
-
             var trace = new StackTrace(false);
             for (int i = 1; i < trace.FrameCount; i++)
             {
@@ -46,12 +39,7 @@ namespace FinkFramework.Runtime.Utils
                         if (plusIndex > 0)
                         {
                             // 取外层类名，例如 "Test"
-                            string outerClass = full.Substring(0, plusIndex)
-                                .Split('.')
-                                .Last();
-
-                            _callerCache.TryAdd(hash, outerClass);
-                            return outerClass;
+                            return full.Substring(0, plusIndex).Split('.').Last();
                         }
                     }
 
@@ -67,20 +55,15 @@ namespace FinkFramework.Runtime.Utils
                         int plusIndex = full.IndexOf('+');
                         if (plusIndex > 0)
                         {
-                            string outerClass = full[..plusIndex]
-                                .Split('.')
-                                .Last();
-
-                            _callerCache.TryAdd(hash, outerClass);
-                            return outerClass;
+                            return full[..plusIndex].Split('.').Last();
                         }
                     }
+
+                    continue;
                 }
 
                 // ④ 处理普通类
-                string clean = typeName.Split('`')[0];  // 去掉泛型后缀
-                _callerCache.TryAdd(hash, clean);
-                return clean;
+                return typeName.Split('`')[0];  // 去掉泛型后缀
             }
             return "Unknown";
         }

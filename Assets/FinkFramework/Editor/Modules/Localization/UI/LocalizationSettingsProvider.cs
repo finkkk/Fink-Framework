@@ -22,6 +22,9 @@ namespace FinkFramework.Editor.Modules.Localization.UI
         private readonly List<string> savedLocaleCodes = new List<string>();
         private string savedJsonFileNamePattern = "{0}.json";
         private string localeCodeToAdd;
+        private readonly List<string> cachedMissingSourceFiles = new List<string>();
+        private double nextMissingSourceFilesCheckTime;
+        private string cachedMissingSourceFilesSignature;
         private sealed class PendingDataDeletion
         {
             public readonly Dictionary<string, string> Files =
@@ -200,18 +203,21 @@ namespace FinkFramework.Editor.Modules.Localization.UI
         {
             GUILayout.BeginVertical(FFEditorStyles.SectionBox);
             FFEditorGUI.DrawSectionHeader("模块配置", "仅在本地化配置中管理本地化模块开关。");
-            var moduleSettings = new SerializedObject(asset);
-            moduleSettings.Update();
-            var enabledProperty = moduleSettings.FindProperty("enableLocalization");
-            EditorGUI.BeginChangeCheck();
-            enabledProperty.boolValue = EditorGUILayout.Toggle(
-                new GUIContent("启用本地化模块", "开关立即保存。关闭时不初始化语言数据库、不加载语言表、不注册语言切换监听。"),
-                enabledProperty.boolValue);
-            if (EditorGUI.EndChangeCheck())
+            // 复用 serializedAsset，避免每帧新建未释放 SerializedObject 且与未保存修改冲突。
+            var enabledProperty = serializedAsset.FindProperty("enableLocalization");
+            if (enabledProperty != null)
             {
-                moduleSettings.ApplyModifiedProperties();
-                AssetDatabase.SaveAssetIfDirty(asset);
-                ApplyRuntimeModuleState();
+                EditorGUI.BeginChangeCheck();
+                bool nextEnabled = EditorGUILayout.Toggle(
+                    new GUIContent("启用本地化模块", "开关立即保存。关闭时不初始化语言数据库、不加载语言表、不注册语言切换监听。"),
+                    enabledProperty.boolValue);
+                if (EditorGUI.EndChangeCheck())
+                {
+                    enabledProperty.boolValue = nextEnabled;
+                    serializedAsset.ApplyModifiedProperties();
+                    AssetDatabase.SaveAssetIfDirty(asset);
+                    ApplyRuntimeModuleState();
+                }
             }
             EditorGUILayout.HelpBox("关闭时保留原有文本和资源。主动调用本地化功能只会返回未启用结果，并给出一次未启用提示。", MessageType.Info);
             GUILayout.EndVertical();
@@ -576,9 +582,20 @@ namespace FinkFramework.Editor.Modules.Localization.UI
         /// </summary>
         private List<string> GetMissingSourceFiles()
         {
-            var missing = new List<string>();
             if (asset?.Categories == null || asset.SupportedLocales == null)
-                return missing;
+            {
+                cachedMissingSourceFiles.Clear();
+                return cachedMissingSourceFiles;
+            }
+
+            string signature = BuildMissingSourceFilesSignature();
+            double now = EditorApplication.timeSinceStartup;
+            if (cachedMissingSourceFilesSignature == signature && now < nextMissingSourceFilesCheckTime)
+                return cachedMissingSourceFiles;
+
+            cachedMissingSourceFilesSignature = signature;
+            nextMissingSourceFilesCheckTime = now + 0.5;
+            cachedMissingSourceFiles.Clear();
 
             string sourceRoot = LocalizationPath.GetSourceDataRoot();
             foreach (string category in asset.Categories)
@@ -598,12 +615,24 @@ namespace FinkFramework.Editor.Modules.Localization.UI
                         asset.JsonFileNamePattern);
                     if (!string.IsNullOrEmpty(filePath) && !File.Exists(filePath))
                     {
-                        missing.Add($"{category}/{LocaleInfo.ToFileName(normalizedLocale)}");
+                        cachedMissingSourceFiles.Add($"{category}/{LocaleInfo.ToFileName(normalizedLocale)}");
                     }
                 }
             }
 
-            return missing;
+            return cachedMissingSourceFiles;
+        }
+
+        private string BuildMissingSourceFilesSignature()
+        {
+            var sb = new StringBuilder();
+            sb.Append(asset.JsonFileNamePattern).Append('|');
+            foreach (string category in asset.Categories)
+                sb.Append(category).Append(',');
+            sb.Append('|');
+            foreach (LocaleInfo locale in asset.SupportedLocales)
+                sb.Append(locale?.Code).Append(',');
+            return sb.ToString();
         }
 
         private void DrawQualityCheck()

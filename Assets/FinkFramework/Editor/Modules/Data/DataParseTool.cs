@@ -32,9 +32,14 @@ namespace FinkFramework.Editor.Modules.Data
                 result.value = GetDefaultValue(type);
                 return result;
             }
-            string str = value.ToString().Trim();
+            string str = value.ToString();
             type = type.Trim();
-            str = TextsUtil.NormalizePunctuation(str);
+            bool isPlainString = type.Equals("string", StringComparison.Ordinal);
+            if (!isPlainString)
+            {
+                str = str.Trim();
+                str = TextsUtil.NormalizePunctuation(str);
+            }
             // 避免字符串 "null" 被误判为有效
             if (string.IsNullOrEmpty(str) || str.Equals("null", StringComparison.OrdinalIgnoreCase))
             {
@@ -109,6 +114,10 @@ namespace FinkFramework.Editor.Modules.Data
                 }
             }
             
+            // 普通字符串跳过标点/JSON 归一化，避免损坏 URL、时间、多行文本及中文标点。
+            if (type == "string")
+                return str;
+
             if (type.StartsWith("Vector", StringComparison.OrdinalIgnoreCase) || type == "Color")
             {
                 str = TextsUtil.NormalizePunctuation(str);
@@ -127,7 +136,15 @@ namespace FinkFramework.Editor.Modules.Data
                 {
                     case "string": return str;
                     case "int": return SafeParseInt(str);
+                    case "uint":
+                        return uint.TryParse(str, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out uint uintValue)
+                            ? uintValue
+                            : throw new FormatException($"非法 uint 格式: '{str}'");
                     case "long": return SafeParseLong(str);
+                    case "ulong":
+                        return ulong.TryParse(str, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out ulong ulongValue)
+                            ? ulongValue
+                            : throw new FormatException($"非法 ulong 格式: '{str}'");
                     case "float": return SafeParseFloat(str);
                     case "double": return SafeParseDouble(str);
                     case "short": return SafeParseShort(str);
@@ -144,16 +161,22 @@ namespace FinkFramework.Editor.Modules.Data
                 if (type.StartsWith("Vector", StringComparison.OrdinalIgnoreCase))
                 {
                     // ===== 支持两种写法 =====
-                    // ① 标准 JSON: {"x":1,"y":2} / {"x":1,"y":2,"z":3}
+                    // ① 标准 JSON: {"x":1,"y":2} / {"x":1,"y":2,"z":3} / {"x":1,"y":2,"z":3,"w":4}
                     if (str.StartsWith("{") && str.EndsWith("}") && str.Contains("\"x\""))
                     {
                         try
                         {
-                            return JsonConvert.DeserializeObject<Vector3>(str);
+                            return type switch
+                            {
+                                "Vector2" => JsonConvert.DeserializeObject<Vector2>(str),
+                                "Vector3" => JsonConvert.DeserializeObject<Vector3>(str),
+                                "Vector4" => JsonConvert.DeserializeObject<Vector4>(str),
+                                _ => throw new FormatException($"不支持的向量类型: '{type}'")
+                            };
                         }
                         catch (Exception ex)
                         {
-                            result.warnings.Add($"[{tableName}] JSON Vector3 解析失败: {ex.Message}");
+                            throw new FormatException($"JSON {type} 解析失败: '{str}' ({ex.Message})", ex);
                         }
                     }
                     else
@@ -255,6 +278,47 @@ namespace FinkFramework.Editor.Modules.Data
         /// - [1,2,3]
         /// - [{"id":1},{"id":2}]
         /// </summary>
+        private static bool IsWrappedBySingleBracketPair(string s)
+        {
+            if (string.IsNullOrEmpty(s) || s.Length < 2)
+                return false;
+
+            char open = s[0];
+            char close = open switch
+            {
+                '[' => ']',
+                '{' => '}',
+                '(' => ')',
+                _ => '\0'
+            };
+            if (close == '\0' || s[^1] != close)
+                return false;
+
+            int depth = 0;
+            bool inQuotes = false;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char ch = s[i];
+                if (ch == '"' && (i == 0 || s[i - 1] != '\\'))
+                {
+                    inQuotes = !inQuotes;
+                    continue;
+                }
+                if (inQuotes)
+                    continue;
+
+                if (ch == open) depth++;
+                else if (ch == close)
+                {
+                    depth--;
+                    if (depth == 0)
+                        return i == s.Length - 1;
+                }
+            }
+
+            return false;
+        }
+
         private static object ParseCollection(string str, string elementType, bool asArray, string fieldName, string tableName, ParseResult result)
         {
             if (string.IsNullOrWhiteSpace(str))
@@ -268,10 +332,8 @@ namespace FinkFramework.Editor.Modules.Data
             // 保留原始字符串副本，防止去括号破坏 JSON 格式
             string originalStr = str.Trim();
             
-            // --- 去除外层括号（宽松兼容 [ ] { } ( )）---
-            while ((str.StartsWith("[") && str.EndsWith("]")) ||
-                   (str.StartsWith("{") && str.EndsWith("}")) ||
-                   (str.StartsWith("(") && str.EndsWith(")")))
+            // --- 仅当首尾括号构成完整包裹的同一对时才剥离，避免 (1,2),(3,4) 被拆坏 ---
+            while (IsWrappedBySingleBracketPair(str))
             {
                 str = str.Substring(1, str.Length - 2).Trim();
             }
@@ -281,11 +343,9 @@ namespace FinkFramework.Editor.Modules.Data
             // ========================
             if (elementType == "DateTime")
             {
-                // 去除最外层括号，不破坏内部结构
+                // 去除最外层成对括号，不破坏内部结构
                 string cleaned = originalStr;
-                while ((cleaned.StartsWith("[") && cleaned.EndsWith("]")) ||
-                       (cleaned.StartsWith("(") && cleaned.EndsWith(")")) ||
-                       (cleaned.StartsWith("{") && cleaned.EndsWith("}")))
+                while (IsWrappedBySingleBracketPair(cleaned))
                 {
                     cleaned = cleaned.Substring(1, cleaned.Length - 2).Trim();
                 }
@@ -298,7 +358,7 @@ namespace FinkFramework.Editor.Modules.Data
                     for (int i = 0; i < items.Length; i++)
                     {
                         string s = items[i].Trim().Trim('"');
-                        arr[i] = DateTime.Parse(s);
+                        arr[i] = DateTime.Parse(s, System.Globalization.CultureInfo.InvariantCulture);
                     }
                     return arr;
                 }
@@ -582,7 +642,7 @@ namespace FinkFramework.Editor.Modules.Data
             // ========================
             // 判断类型是否是“内置基础类型”
             // ========================
-            string[] primitiveTypes = { "int", "float", "double", "long", "bool", "string", "short", "ushort", "byte", "sbyte", "decimal", "char" };
+            string[] primitiveTypes = { "int", "uint", "float", "double", "long", "ulong", "bool", "string", "short", "ushort", "byte", "sbyte", "decimal", "char" };
             bool isPrimitive = primitiveTypes.Contains(elementType);
             // 1. 内置类型 → 宽松拆分
             if (isPrimitive)
@@ -602,7 +662,12 @@ namespace FinkFramework.Editor.Modules.Data
                 {
                     var arr = Array.CreateInstance(elemType, items.Length);
                     for (int i = 0; i < items.Length; i++)
-                        arr.SetValue(ConvertValue(items[i].Trim('"', ' '), elementType, fieldName, tableName).value, i);
+                    {
+                        var itemResult = ConvertValue(items[i].Trim('"', ' '), elementType, fieldName, tableName);
+                        if (itemResult.errors.Count > 0) result.errors.AddRange(itemResult.errors);
+                        if (itemResult.warnings.Count > 0) result.warnings.AddRange(itemResult.warnings);
+                        arr.SetValue(itemResult.value, i);
+                    }
                     return arr;
                 }
                 else
@@ -610,7 +675,12 @@ namespace FinkFramework.Editor.Modules.Data
                     var listType = typeof(List<>).MakeGenericType(elemType);
                     var list = (System.Collections.IList)Activator.CreateInstance(listType);
                     foreach (var item in items)
-                        list.Add(ConvertValue(item.Trim('"', ' '), elementType, fieldName, tableName).value);
+                    {
+                        var itemResult = ConvertValue(item.Trim('"', ' '), elementType, fieldName, tableName);
+                        if (itemResult.errors.Count > 0) result.errors.AddRange(itemResult.errors);
+                        if (itemResult.warnings.Count > 0) result.warnings.AddRange(itemResult.warnings);
+                        list.Add(itemResult.value);
+                    }
                     return list;
                 }
             }

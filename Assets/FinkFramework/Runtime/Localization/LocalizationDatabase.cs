@@ -173,11 +173,12 @@ namespace FinkFramework.Runtime.Localization
 
             if (tablesByLocale.TryGetValue(normalizedLocale, out Dictionary<string, LocalizationTable> localeTables))
             {
-                foreach (string key in pendingEntries.Keys)
+                // 复用 entriesByLocale 实现 O(1) 跨分类重键检测，避免 O(keys * tables) 遍历。
+                if (entriesByLocale.TryGetValue(normalizedLocale, out Dictionary<string, string> existingEntries))
                 {
-                    foreach (LocalizationTable table in localeTables.Values)
+                    foreach (string key in pendingEntries.Keys)
                     {
-                        if (table.Entries.ContainsKey(key))
+                        if (existingEntries.ContainsKey(key))
                         {
                             error = $"检测到重复 Key：{key}";
                             return false;
@@ -314,10 +315,16 @@ namespace FinkFramework.Runtime.Localization
         private bool TryGetFromLocale(string localeCode, string key, out string value)
         {
             value = null;
-            if (string.IsNullOrWhiteSpace(key)
-                || !LocaleInfo.TryNormalize(localeCode, out string normalizedLocale)
-                || !entriesByLocale.TryGetValue(normalizedLocale, out Dictionary<string, string> localeEntries))
+            if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(localeCode))
                 return false;
+
+            // 先直接命中已规范化的语言键（零字符串拆分分配），未命中再规范化回退。
+            if (!entriesByLocale.TryGetValue(localeCode, out Dictionary<string, string> localeEntries))
+            {
+                if (!LocaleInfo.TryNormalize(localeCode, out string normalizedLocale)
+                    || !entriesByLocale.TryGetValue(normalizedLocale, out localeEntries))
+                    return false;
+            }
 
             return localeEntries.TryGetValue(key.Trim(), out value);
         }

@@ -23,10 +23,18 @@ namespace FinkFramework.Runtime.UI.Input
 
         private UIPanelRecord activeRecord;
         private EventSystem navigationEventSystem;
+        private EventSystem cachedFallbackEventSystem;
+        private float nextFallbackSearchTime;
         private Vector3 lastPointerPosition;
         private int focusDelayFrames;
         private bool pointerInitialized;
         private static bool legacyAxesAvailable = true;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStaticState()
+        {
+            legacyAxesAvailable = true;
+        }
 
         public UIInputMode Mode { get; private set; } = UIInputMode.Pointer;
         public UIPanelKey ActiveKey => activeRecord?.Key ?? default;
@@ -46,7 +54,8 @@ namespace FinkFramework.Runtime.UI.Input
 
         public void Tick()
         {
-            SynchronizeEventSystemNavigation();
+            EventSystem eventSystem = GetEventSystem();
+            SynchronizeEventSystemNavigation(eventSystem);
             if (!NavigationInteractionEnabled)
                 return;
 
@@ -55,7 +64,11 @@ namespace FinkFramework.Runtime.UI.Input
             if (activeRecord?.Panel == null || !activeRecord.Panel.gameObject.activeInHierarchy)
                 return;
 
-            RememberCurrentSelection(activeRecord);
+            GameObject selected = eventSystem ? eventSystem.currentSelectedGameObject : null;
+            bool selectionValid = IsSelectableValid(selected, activeRecord.Panel);
+            if (selectionValid)
+                rememberedSelections[activeRecord.Key] = selected;
+
             if (Mode != UIInputMode.Navigation)
                 return;
 
@@ -65,7 +78,7 @@ namespace FinkFramework.Runtime.UI.Input
                 return;
             }
 
-            if (!IsCurrentSelectionValid(activeRecord.Panel))
+            if (!selectionValid)
                 Focus(activeRecord, false);
         }
 
@@ -211,30 +224,40 @@ namespace FinkFramework.Runtime.UI.Input
 
         private static Vector3 GetPointerPosition()
         {
-            if (EnvironmentState.FinalUseNewInputSystem
-                && InputSystemHooks.GetPointerPosition != null)
-                return InputSystemHooks.GetPointerPosition();
+            if (EnvironmentState.FinalUseNewInputSystem)
+                return InputSystemHooks.GetPointerPosition != null
+                    ? InputSystemHooks.GetPointerPosition()
+                    : Vector3.zero;
 
+#if ENABLE_LEGACY_INPUT_MANAGER
             return UnityEngine.Input.mousePosition;
+#else
+            return Vector3.zero;
+#endif
         }
 
         private static bool IsPointerPressed()
         {
-            if (EnvironmentState.FinalUseNewInputSystem
-                && InputSystemHooks.IsPointerPressed != null)
-                return InputSystemHooks.IsPointerPressed();
+            if (EnvironmentState.FinalUseNewInputSystem)
+                return InputSystemHooks.IsPointerPressed != null
+                    && InputSystemHooks.IsPointerPressed();
 
+#if ENABLE_LEGACY_INPUT_MANAGER
             return UnityEngine.Input.GetMouseButtonDown(0)
                    || UnityEngine.Input.GetMouseButtonDown(1)
                    || UnityEngine.Input.GetMouseButtonDown(2);
+#else
+            return false;
+#endif
         }
 
         private static bool IsNavigationPressed()
         {
-            if (EnvironmentState.FinalUseNewInputSystem
-                && InputSystemHooks.IsNavigationPressed != null)
-                return InputSystemHooks.IsNavigationPressed();
+            if (EnvironmentState.FinalUseNewInputSystem)
+                return InputSystemHooks.IsNavigationPressed != null
+                    && InputSystemHooks.IsNavigationPressed();
 
+#if ENABLE_LEGACY_INPUT_MANAGER
             return UnityEngine.Input.GetKeyDown(KeyCode.UpArrow)
                    || UnityEngine.Input.GetKeyDown(KeyCode.DownArrow)
                    || UnityEngine.Input.GetKeyDown(KeyCode.LeftArrow)
@@ -244,8 +267,12 @@ namespace FinkFramework.Runtime.UI.Input
                    || UnityEngine.Input.GetKeyDown(KeyCode.Space)
                    || UnityEngine.Input.GetKeyDown(KeyCode.JoystickButton0)
                    || IsLegacyAxisNavigationPressed();
+#else
+            return false;
+#endif
         }
 
+#if ENABLE_LEGACY_INPUT_MANAGER
         private static bool IsLegacyAxisNavigationPressed()
         {
             if (!legacyAxesAvailable)
@@ -263,6 +290,7 @@ namespace FinkFramework.Runtime.UI.Input
                 return false;
             }
         }
+#endif
 
         private void RememberCurrentSelection(UIPanelRecord record)
         {
@@ -320,20 +348,30 @@ namespace FinkFramework.Runtime.UI.Input
         {
             EventSystem current = eventSystemProvider();
             if (current)
+            {
+                cachedFallbackEventSystem = null;
                 return current;
+            }
 
-            // 新场景的 EventSystem 销毁后，EventSystem.current 可能暂时为空；
-            // 回退到仍存活的常驻 EventSystem，避免 UI 切场景后失去焦点和导航。
-            return UnityEngine.Object.FindFirstObjectByType<EventSystem>();
+            if (cachedFallbackEventSystem)
+                return cachedFallbackEventSystem;
+
+            // EventSystem.current 为空时节流执行全场景查找，避免每帧 FindFirstObjectByType。
+            if (Time.unscaledTime < nextFallbackSearchTime)
+                return null;
+
+            nextFallbackSearchTime = Time.unscaledTime + 0.5f;
+            cachedFallbackEventSystem = UnityEngine.Object.FindFirstObjectByType<EventSystem>();
+            return cachedFallbackEventSystem;
         }
 
         /// <summary>
         /// EventSystem 的 sendNavigationEvents 会同时控制移动与 Submit/Cancel；
         /// 因而应通过它关闭整条导航输入通道，而不是只停止框架自己的焦点分配。
         /// </summary>
-        private void SynchronizeEventSystemNavigation()
+        private void SynchronizeEventSystemNavigation(EventSystem current = null)
         {
-            EventSystem current = GetEventSystem();
+            current ??= GetEventSystem();
             if (!current)
             {
                 navigationEventSystem = null;

@@ -22,7 +22,7 @@ namespace FinkFramework.Runtime.Environments
         /// <summary>
         /// 框架版本号
         /// </summary>
-        public const string FrameworkVersion = "1.1.7";
+        public const string FrameworkVersion = "1.2.0";
 
         #endregion
 
@@ -49,7 +49,7 @@ namespace FinkFramework.Runtime.Environments
         /// <summary>
         /// 自动检测：是否导入了 Unity 新输入系统
         /// </summary>
-        #if ENABLE_INPUT_SYSTEM
+        #if ENABLE_INPUT_SYSTEM && HAS_INPUT_SYSTEM_PACKAGE
         public const bool AutoNewInputSystem = true;
         #else
         public const bool AutoNewInputSystem = false;

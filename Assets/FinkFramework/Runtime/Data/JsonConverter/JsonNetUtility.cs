@@ -117,19 +117,33 @@ namespace FinkFramework.Runtime.Data.JsonConverter{
 		/// - 优先排序 Framework.Data.Runtime.JsonConverter 命名空间中的转换器。
 		/// </summary>
 		private static Type[] FindConverterTypes(){
-			
-			return AppDomain.CurrentDomain.GetAssemblies(
+			var types = new List<Type>();
+			foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+			{
+				Type[] assemblyTypes;
+				try
+				{
+					assemblyTypes = assembly.GetTypes();
+				}
+				catch (System.Reflection.ReflectionTypeLoadException ex)
+				{
+					assemblyTypes = ex.Types.Where(t => t != null).ToArray();
+				}
+				catch
+				{
+					continue;
+				}
 
-				).SelectMany((dll) => dll.GetTypes()
-				).Where((type) => typeof(Newtonsoft.Json.JsonConverter).IsAssignableFrom(type)
+				types.AddRange(assemblyTypes);
+			}
 
-				).Where((type) => (!type.IsAbstract && !type.IsGenericTypeDefinition)
-				).Where((type) => null != type.GetConstructor(Type.EmptyTypes)
-
-				).Where((type) => !(null != type.Namespace && type.Namespace.StartsWith("Newtonsoft.Json"))
-				).OrderBy((type) => null != type.Namespace && type.Namespace.StartsWith("Framework.Data.Runtime.JsonConverter")
-				
-			).ToArray();
+			return types
+				.Where(type => typeof(Newtonsoft.Json.JsonConverter).IsAssignableFrom(type))
+				.Where(type => !type.IsAbstract && !type.IsGenericTypeDefinition)
+				.Where(type => type.GetConstructor(Type.EmptyTypes) != null)
+				.Where(type => !(type.Namespace != null && type.Namespace.StartsWith("Newtonsoft.Json", StringComparison.Ordinal)))
+				.OrderByDescending(type => type.Namespace != null && type.Namespace.StartsWith("FinkFramework.Runtime.Data.JsonConverter", StringComparison.Ordinal))
+				.ToArray();
 		}
 		#endregion
 		

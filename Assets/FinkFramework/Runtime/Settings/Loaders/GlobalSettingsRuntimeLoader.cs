@@ -80,10 +80,7 @@ namespace FinkFramework.Runtime.Settings.Loaders
 
         private static T LoadOrCreateDefault<T>() where T : ScriptableObject
         {
-            string resourceName = typeof(T) == typeof(AssetBundleBackendSettingsAsset)
-                ? "AssetBundleBackendSettings"
-                : typeof(T) == typeof(AddressablesBackendSettingsAsset)
-                    ? "AddressablesBackendSettings" : typeof(T).Name;
+            string resourceName = typeof(T).Name;
             var asset = Resources.Load<T>(ResourcesDirectory + resourceName);
             if (asset) return asset;
             asset = ScriptableObject.CreateInstance<T>();

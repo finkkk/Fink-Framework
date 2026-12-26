@@ -157,6 +157,19 @@ namespace FinkFramework.Editor.Modules.Localization
                 return false;
             }
 
+            foreach (string relative in sourceFiles)
+            {
+                string sourceFile = Path.Combine(sourceRoot, relative);
+                string runtimeFile = Path.Combine(runtimeRoot, relative);
+                byte[] sourceBytes = File.ReadAllBytes(sourceFile);
+                byte[] runtimeBytes = File.ReadAllBytes(runtimeFile);
+                if (!sourceBytes.SequenceEqual(runtimeBytes))
+                {
+                    message = $"本地化运行时副本内容与源文件不一致：{relative}。请保存并同步运行时副本。";
+                    return false;
+                }
+            }
+
             if (!LocalizationManifestTool.Validate(settings, out message))
                 return false;
 

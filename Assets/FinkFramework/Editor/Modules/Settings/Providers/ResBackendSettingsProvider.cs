@@ -89,13 +89,20 @@ namespace FinkFramework.Editor.Modules.Settings.Providers
                 currentBackendSettings = backendSettings;
             }
             
-            if (asset.ResourceBackend == EnvironmentState.ResourceBackendType.Custom
-                && backendSettingsEditor == null)
+            if (asset.ResourceBackend == EnvironmentState.ResourceBackendType.Custom)
             {
                 GUILayout.Space(10);
-                EditorGUILayout.HelpBox(
-                    "当前为自定义资源后端，请自行开发 ScriptableObject 作为自定义资源后端初始化的数据。(需要搭配开发自定义资源加载插件provider, 详情可见框架文档)",
-                    MessageType.Info);
+                asset.CustomBackendSettings = (ScriptableObject)EditorGUILayout.ObjectField(
+                    new GUIContent("自定义后端配置", "继承 ScriptableObject 的自定义资源后端配置资产。"),
+                    asset.CustomBackendSettings,
+                    typeof(ScriptableObject),
+                    false);
+                if (!asset.CustomBackendSettings)
+                {
+                    EditorGUILayout.HelpBox(
+                        "当前为自定义资源后端，请指定自定义 ScriptableObject 配置资产（需搭配自定义 IResProvider 使用）。",
+                        MessageType.Info);
+                }
             }
             else if (backendSettingsEditor != null)
             {

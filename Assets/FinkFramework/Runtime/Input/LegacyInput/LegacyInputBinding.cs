@@ -3,7 +3,7 @@ using UnityEngine;
 using UnityInput = UnityEngine.Input;
 // ReSharper disable UnusedAutoPropertyAccessor.Global
 
-namespace FinkFramework.Runtime.LegacyInput
+namespace FinkFramework.Runtime.Input.LegacyInput
 {
     /// <summary>旧版输入系统支持的物理控制类型。</summary>
     public enum LegacyInputControlType
@@ -78,9 +78,7 @@ namespace FinkFramework.Runtime.LegacyInput
         /// <summary>绑定的控制类型、按键和触发方式是否组成可执行的有效绑定。</summary>
         public bool IsValid => ControlType switch
         {
-            LegacyInputControlType.Key => Key != KeyCode.None
-                                          && !IsMouseKeyCode(Key)
-                                          && !IsJoystickKeyCode(Key)
+            LegacyInputControlType.Key => IsValidKeyboardKey(Key)
                                           && IsValidTrigger(Trigger),
             LegacyInputControlType.MouseButton => MouseButton is >= 0 and <= 2
                                                    && IsValidTrigger(Trigger),
@@ -171,6 +169,24 @@ namespace FinkFramework.Runtime.LegacyInput
         internal static bool IsJoystickKeyCode(KeyCode key)
         {
             return key >= KeyCode.JoystickButton0;
+        }
+
+        private static readonly System.Collections.Generic.HashSet<KeyCode> ValidKeyboardKeys = BuildValidKeyboardKeys();
+
+        private static System.Collections.Generic.HashSet<KeyCode> BuildValidKeyboardKeys()
+        {
+            var set = new System.Collections.Generic.HashSet<KeyCode>();
+            foreach (KeyCode key in Enum.GetValues(typeof(KeyCode)))
+            {
+                if (key != KeyCode.None && !IsMouseKeyCode(key) && !IsJoystickKeyCode(key))
+                    set.Add(key);
+            }
+            return set;
+        }
+
+        private static bool IsValidKeyboardKey(KeyCode key)
+        {
+            return ValidKeyboardKeys.Contains(key);
         }
 
         private static bool IsValidTrigger(LegacyInputTrigger trigger)

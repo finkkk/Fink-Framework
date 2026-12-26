@@ -23,10 +23,10 @@ namespace FinkFramework.Editor.Modules.Data
             try
             {
                 // 自动创建目录
-                Directory.CreateDirectory(Path.GetDirectoryName(binaryPath) ?? string.Empty);
+                PathUtil.EnsureDirectory(binaryPath);
 
-                // 执行保存（内部会根据 EnableEncryption 决定加密与否）
-                DataUtil.Save(binaryPath, container);
+                // 执行保存并在失败时抛异常，避免吞错后误报导出成功。
+                DataUtil.SaveOrThrow(binaryPath, container);
 
                 string mode = DataSettingsRuntimeLoader.Current.EnableEncryption ? "加密二进制" : "二进制（明文）";
                 LogUtil.Success("DataBinaryTool", $"已生成 {mode} 数据：{binaryPath}");

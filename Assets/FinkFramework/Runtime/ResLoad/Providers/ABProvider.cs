@@ -53,7 +53,7 @@ namespace FinkFramework.Runtime.ResLoad.Providers
 
             builtInRootPath = Path.Combine(
                 Application.streamingAssetsPath,
-                settings.BuiltInRootPath
+                settings.BuiltInRootPath ?? string.Empty
             );
 
             hotfixRootPath = settings.HotfixRootPath;
@@ -93,6 +93,12 @@ namespace FinkFramework.Runtime.ResLoad.Providers
             }
 
             manifest = bundle.LoadAsset<AssetBundleManifest>("AssetBundleManifest");
+            if (!manifest)
+            {
+                bundle.Unload(true);
+                LogUtil.Error("ABProvider", $"主包中缺失 AssetBundleManifest: {path}");
+                return false;
+            }
 
             bundleInfos[platformName] = new ABBundleInfo
             {
@@ -200,13 +206,32 @@ namespace FinkFramework.Runtime.ResLoad.Providers
                 var info = bundleInfos[key];
                 if (!info.permanent)
                 {
-                    info.bundle.Unload(false);
+                    if (info.bundle)
+                        info.bundle.Unload(false);
                     bundleInfos.Remove(key);
                 }
             }
 
             loadingProgress.Clear();
             loadingTasks.Clear();
+        }
+
+        /// <summary>
+        /// 释放包括常驻 manifest 包在内的全部 AssetBundle（用于关闭 Domain Reload 后的域重置）。
+        /// </summary>
+        public void DisposeAll()
+        {
+            foreach (var info in bundleInfos.Values)
+            {
+                if (info.bundle)
+                    info.bundle.Unload(true);
+            }
+
+            bundleInfos.Clear();
+            loadingProgress.Clear();
+            loadingTasks.Clear();
+            manifest = null;
+            initialized = false;
         }
 
       
@@ -251,7 +276,8 @@ namespace FinkFramework.Runtime.ResLoad.Providers
                 return;
             }
 
-            var loadTask = LoadBundleInternalAsync(bundleName);
+            // Preserve 允许并发加载同一 AB 内的不同资源时重复 await 同一加载任务。
+            var loadTask = LoadBundleInternalAsync(bundleName).Preserve();
             loadingTasks[bundleName] = loadTask;
 
             try
@@ -266,38 +292,67 @@ namespace FinkFramework.Runtime.ResLoad.Providers
 
         private bool LoadBundleInternal(string bundleName)
         {
-            string path = ResolveBundlePath(bundleName);
-            var bundle = AssetBundle.LoadFromFile(path);
+            return LoadBundleInternal(bundleName, new HashSet<string>());
+        }
 
-            if (!bundle)
+        private bool LoadBundleInternal(string bundleName, HashSet<string> loadingChain)
+        {
+            if (!loadingChain.Add(bundleName))
             {
-                LogUtil.Error("ABProvider",$"AB 加载失败: {bundleName}");
+                LogUtil.Error("ABProvider", $"检测到 AssetBundle 循环依赖：{bundleName}");
                 return false;
             }
 
-            string[] deps = manifest != null
-                ? manifest.GetAllDependencies(bundleName)
-                : Array.Empty<string>();
-
-            bundleInfos[bundleName] = new ABBundleInfo
+            try
             {
-                bundle = bundle,
-                refCount = 0,
-                dependencies = deps
-            };
+                string path = ResolveBundlePath(bundleName);
+                var bundle = AssetBundle.LoadFromFile(path);
 
-            foreach (var dep in deps)
-            {
-                if (!EnsureBundleLoaded(dep) || !bundleInfos.ContainsKey(dep))
+                if (!bundle)
                 {
-                    bundle.Unload(false);
-                    bundleInfos.Remove(bundleName);
-                    LogUtil.Error("ABProvider", $"AssetBundle 依赖加载失败：{bundleName} -> {dep}");
+                    LogUtil.Error("ABProvider", $"AB 加载失败: {bundleName}");
                     return false;
                 }
-            }
 
-            return true;
+                string[] deps = manifest != null
+                    ? manifest.GetDirectDependencies(bundleName)
+                    : Array.Empty<string>();
+
+                foreach (var dep in deps)
+                {
+                    if (string.Equals(dep, bundleName, StringComparison.Ordinal))
+                        continue;
+
+                    if (!bundleInfos.ContainsKey(dep))
+                    {
+                        if (loadingTasks.ContainsKey(dep))
+                        {
+                            bundle.Unload(false);
+                            LogUtil.Warn("ABProvider", $"AssetBundle 依赖正在异步加载，跳过同步请求：{bundleName} -> {dep}");
+                            return false;
+                        }
+
+                        if (!LoadBundleInternal(dep, loadingChain) || !bundleInfos.ContainsKey(dep))
+                        {
+                            bundle.Unload(false);
+                            LogUtil.Error("ABProvider", $"AssetBundle 依赖加载失败：{bundleName} -> {dep}");
+                            return false;
+                        }
+                    }
+                }
+
+                bundleInfos[bundleName] = new ABBundleInfo
+                {
+                    bundle = bundle,
+                    refCount = 0,
+                    dependencies = deps
+                };
+                return true;
+            }
+            finally
+            {
+                loadingChain.Remove(bundleName);
+            }
         }
 
         private async UniTask LoadBundleInternalAsync(string bundleName)
@@ -305,22 +360,43 @@ namespace FinkFramework.Runtime.ResLoad.Providers
             string path = ResolveBundlePath(bundleName);
             var req = AssetBundle.LoadFromFileAsync(path);
 
-            while (!req.isDone)
+            try
             {
-                loadingProgress[bundleName] = req.progress;
-                await UniTask.Yield();
+                while (!req.isDone)
+                {
+                    loadingProgress[bundleName] = req.progress;
+                    await UniTask.Yield();
+                }
+            }
+            finally
+            {
+                loadingProgress.Remove(bundleName);
             }
 
             if (!req.assetBundle)
             {
-                LogUtil.Error("ABProvider",$"AB 异步加载失败: {bundleName}");
-                loadingProgress.Remove(bundleName);
+                LogUtil.Error("ABProvider", $"AB 异步加载失败: {bundleName}");
                 return;
             }
 
             string[] deps = manifest != null
-                ? manifest.GetAllDependencies(bundleName)
+                ? manifest.GetDirectDependencies(bundleName)
                 : Array.Empty<string>();
+
+            // 先确保全部直接依赖加载完成，再向 bundleInfos 暴露当前包，避免并发拿到未就绪包。
+            foreach (var dep in deps)
+            {
+                if (string.Equals(dep, bundleName, StringComparison.Ordinal))
+                    continue;
+
+                await EnsureBundleLoadedAsync(dep);
+                if (!bundleInfos.ContainsKey(dep))
+                {
+                    req.assetBundle.Unload(false);
+                    LogUtil.Error("ABProvider", $"AssetBundle 依赖加载失败：{bundleName} -> {dep}");
+                    return;
+                }
+            }
 
             bundleInfos[bundleName] = new ABBundleInfo
             {
@@ -328,40 +404,41 @@ namespace FinkFramework.Runtime.ResLoad.Providers
                 refCount = 0,
                 dependencies = deps
             };
-
-            loadingProgress.Remove(bundleName);
-
-            foreach (var dep in deps)
-            {
-                await EnsureBundleLoadedAsync(dep);
-                if (!bundleInfos.ContainsKey(dep))
-                {
-                    req.assetBundle.Unload(false);
-                    bundleInfos.Remove(bundleName);
-                    LogUtil.Error("ABProvider", $"AssetBundle 依赖加载失败：{bundleName} -> {dep}");
-                    return;
-                }
-            }
         }
 
         #endregion
         
         #region 引用计数
 
-        private void RetainBundle(string bundleName)
+        private void RetainBundle(string bundleName, HashSet<string> visited = null)
         {
+            visited ??= new HashSet<string>();
+            if (!visited.Add(bundleName))
+                return;
+
             if (!bundleInfos.TryGetValue(bundleName, out var info))
                 return;
 
-            foreach (var dep in info.dependencies)
-                RetainBundle(dep);
+            if (info.permanent)
+                return;
 
-            if (!info.permanent)
-                info.refCount++;
+            // 仅在 0 -> 1 边沿递归 retain 直接依赖，与 ReleaseBundle 的 1 -> 0 严格配对。
+            bool shouldRetainDeps = info.refCount == 0;
+            info.refCount++;
+
+            if (shouldRetainDeps)
+            {
+                foreach (var dep in info.dependencies)
+                    RetainBundle(dep, visited);
+            }
         }
 
-        private void ReleaseBundle(string bundleName)
+        private void ReleaseBundle(string bundleName, HashSet<string> visited = null)
         {
+            visited ??= new HashSet<string>();
+            if (!visited.Add(bundleName))
+                return;
+
             if (!bundleInfos.TryGetValue(bundleName, out var info))
                 return;
 
@@ -378,11 +455,12 @@ namespace FinkFramework.Runtime.ResLoad.Providers
 
             if (info.refCount == 0)
             {
-                info.bundle.Unload(false);
+                if (info.bundle)
+                    info.bundle.Unload(false);
                 bundleInfos.Remove(bundleName);
 
                 foreach (var dep in info.dependencies)
-                    ReleaseBundle(dep);
+                    ReleaseBundle(dep, visited);
             }
         }
 

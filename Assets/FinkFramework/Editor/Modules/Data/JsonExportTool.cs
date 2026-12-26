@@ -1,5 +1,5 @@
-﻿using System.IO;
-using FinkFramework.Runtime.Data.JsonConverter;
+using System.IO;
+using FinkFramework.Runtime.Data;
 using FinkFramework.Runtime.Utils;
 using Newtonsoft.Json;
 
@@ -22,26 +22,11 @@ namespace FinkFramework.Editor.Modules.Data
         {
             try
             {
-                var settings = new JsonSerializerSettings
-                {
-                    Formatting = Formatting.Indented,
-                    ReferenceLoopHandling = ReferenceLoopHandling.Ignore
-                };
-
-                // 注册所有 Unity 类型转换器
-                settings.Converters.Add(new Vector2Converter());
-                settings.Converters.Add(new Vector3Converter());
-                settings.Converters.Add(new Vector4Converter());
-                settings.Converters.Add(new QuaternionConverter());
-                settings.Converters.Add(new ColorConverter());
-                settings.Converters.Add(new Matrix4x4Converter());
-                settings.Converters.Add(new BoundsConverter());
-                settings.Converters.Add(new RectConverter());
-                settings.Converters.Add(new RectOffsetConverter());
-
+                // 复用 DataUtil 的转换器配置（包含 DecimalConverter），避免导出与运行时不一致。
+                var settings = DataUtil.GetJsonSettings();
                 var json = JsonConvert.SerializeObject(container, settings);
 
-                Directory.CreateDirectory(Path.GetDirectoryName(jsonPath) ?? string.Empty);
+                PathUtil.EnsureDirectory(jsonPath);
                 // 不写 BOM，保证 Android/iOS 通过 UnityWebRequest 读取后可直接解析。
                 File.WriteAllText(jsonPath, json, new System.Text.UTF8Encoding(false));
 

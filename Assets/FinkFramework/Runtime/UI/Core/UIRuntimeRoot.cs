@@ -33,20 +33,29 @@ namespace FinkFramework.Runtime.UI.Core
             RenderMode renderMode = ResolveMainCanvasRenderMode(settings
                 ? settings.CurrentUIMode
                 : EnvironmentState.UIMode.Auto);
-            Camera = renderMode == RenderMode.ScreenSpaceCamera ? CreateCamera() : null;
-            MainCanvas = CreateMainCanvas(Camera, renderMode);
-            EnsureEventSystem();
+            try
+            {
+                Camera = renderMode == RenderMode.ScreenSpaceCamera ? CreateCamera() : null;
+                MainCanvas = CreateMainCanvas(Camera, renderMode);
+                EnsureEventSystem();
 
-            var roots = EnsureLayerRoots(MainCanvas);
+                var roots = EnsureLayerRoots(MainCanvas);
 
-            MainSurface = new UISurface(
-                UISurfaceId.Main,
-                MainCanvas,
-                MainCanvas.transform,
-                roots,
-                UISurfaceLifetime.Persistent);
+                MainSurface = new UISurface(
+                    UISurfaceId.Main,
+                    MainCanvas,
+                    MainCanvas.transform,
+                    roots,
+                    UISurfaceLifetime.Persistent);
 
-            SetMainCamera(Camera.main);
+                SetMainCamera(Camera.main);
+            }
+            catch
+            {
+                if (MainCanvas) Object.Destroy(MainCanvas.gameObject);
+                if (Camera) Object.Destroy(Camera.gameObject);
+                throw;
+            }
         }
 
         /// <summary>
@@ -249,7 +258,8 @@ namespace FinkFramework.Runtime.UI.Core
             {
                 // MainCanvas 是跨场景对象；复用场景 EventSystem 时也必须提升它，
                 // 否则切场景后 EventSystem 被卸载，所有 UI 将失去点击和导航。
-                Object.DontDestroyOnLoad(EventSystem.current.gameObject);
+                // DontDestroyOnLoad 仅对根 GameObject 生效；提升其根节点避免嵌套 EventSystem 在切场景后被销毁。
+                Object.DontDestroyOnLoad(EventSystem.current.transform.root.gameObject);
                 return;
             }
 
