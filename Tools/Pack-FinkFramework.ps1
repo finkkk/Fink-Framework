@@ -10,6 +10,10 @@
     仅导出纯 UPM 目录（默认 Build/upm-<版本>），不启动 Unity、不生成 .unitypackage/.tgz、不执行 Git 操作。
 .PARAMETER PackageOnly
     仅导出传统 .unitypackage（默认 Build/unitypackage-<版本>），不生成 UPM/.tgz、不执行 Git 操作。
+.PARAMETER ReleaseOnly
+    仅提取 CHANGELOG.md 中当前版本的更新日志并创建 GitHub Release（需安装并登录 gh，否则回退为手动提示）。
+.PARAMETER DraftRelease
+    搭配 -ReleaseOnly 在命令行模式下创建草稿 Release（交互模式下可现场选择 D/P/N）。
 .PARAMETER Interactive
     显示交互式菜单，手动选择运行模式（双击 Tools/Pack-FinkFramework.bat 时默认启用）。
 .PARAMETER UnityEditorPath
@@ -24,6 +28,8 @@
     powershell -NoProfile -ExecutionPolicy Bypass -File Tools/Pack-FinkFramework.ps1 -PushUpm
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File Tools/Pack-FinkFramework.ps1 -PushOnly
+.EXAMPLE
+    powershell -NoProfile -ExecutionPolicy Bypass -File Tools/Pack-FinkFramework.ps1 -ReleaseOnly
 #>
 [CmdletBinding()]
 param(
@@ -33,6 +39,8 @@ param(
     [switch]$PackageOnly,
     [switch]$PushUpm,
     [switch]$PushOnly,
+    [switch]$ReleaseOnly,
+    [switch]$DraftRelease,
     [switch]$Interactive,
     [string]$Remote = 'origin'
 )
@@ -97,6 +105,374 @@ function Confirm-PushAction {
     }
 }
 
+function Get-ReadmeUpmStatus {
+    param([Parameter(Mandatory)][string]$RepositoryRoot, [Parameter(Mandatory)][string]$Version)
+
+    $readmePath = Join-Path $RepositoryRoot 'README.md'
+    if (!(Test-Path -LiteralPath $readmePath -PathType Leaf)) {
+        return @{ State = 'Missing'; Path = $readmePath; Versions = @() }
+    }
+
+    $pattern = '(https://github\.com/[^\s\)`"]+\.git#upm-)(\d+\.\d+\.\d+)'
+    $originalBytes = [IO.File]::ReadAllBytes($readmePath)
+    $content = [IO.File]::ReadAllText($readmePath, [Text.Encoding]::UTF8)
+    $matches = [regex]::Matches($content, $pattern)
+    if ($matches.Count -eq 0) {
+        return @{ State = 'NotFound'; Path = $readmePath; Versions = @() }
+    }
+
+    $versions = @($matches | ForEach-Object { $_.Groups[2].Value } | Sort-Object -Unique)
+    if ($versions.Count -eq 1 -and $versions[0] -eq $Version) {
+        return @{ State = 'UpToDate'; Path = $readmePath; Versions = $versions }
+    }
+
+    $updatedContent = [regex]::Replace($content, $pattern, ('${1}' + $Version))
+    return @{
+        State = 'Outdated'
+        Path = $readmePath
+        Versions = $versions
+        OriginalBytes = $originalBytes
+        UpdatedContent = $updatedContent
+    }
+}
+
+function Start-ReadmeUpmUpdate {
+    param([Parameter(Mandatory)][string]$RepositoryRoot, [Parameter(Mandatory)][string]$Version)
+
+    $status = Get-ReadmeUpmStatus -RepositoryRoot $RepositoryRoot -Version $Version
+    switch ($status.State) {
+        'Missing' {
+            Write-Warning '未找到 README.md，已跳过 Git UPM 示例 URL 自动更新。'
+            return $null
+        }
+        'NotFound' {
+            Write-Warning 'README.md 中未找到 Git UPM 示例 URL（...git#upm-x.y.z），已跳过自动更新。'
+            return $null
+        }
+        'UpToDate' {
+            Write-Host "README.md 中的 Git URL 已是 upm-$Version，无需更新。"
+            return $null
+        }
+    }
+
+    $readmeDirty = & git -C $RepositoryRoot status --porcelain -- README.md
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "无法检查 README.md 的 Git 状态，已跳过自动更新（请手动改为 #upm-$Version）。"
+        return $null
+    }
+    if ($readmeDirty) {
+        Write-Warning "README.md 存在未提交修改，已跳过自动更新与提交（请手动将示例 URL 改为 #upm-$Version）。"
+        return $null
+    }
+
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [IO.File]::WriteAllText($status.Path, $status.UpdatedContent, $utf8NoBom)
+    Write-Host "已将 README.md 中的 Git URL 从 $($status.Versions -join ', ') 更新为 upm-$Version（将在标签推送成功后自动提交并推送）。"
+    return @{
+        Path = $status.Path
+        OriginalBytes = $status.OriginalBytes
+        Version = $Version
+        Committed = $false
+    }
+}
+
+function Complete-ReadmeUpmSync {
+    param(
+        [Parameter(Mandatory)][string]$RepositoryRoot,
+        [Parameter(Mandatory)][string]$Version,
+        [Parameter(Mandatory)][string]$RemoteName,
+        [hashtable]$PendingUpdate
+    )
+
+    if (!$PendingUpdate) { return }
+    $tag = "upm-$Version"
+
+    $otherStaged = @(& git -C $RepositoryRoot diff --cached --name-only | Where-Object { $_ -and $_ -ne 'README.md' })
+    if ($LASTEXITCODE -ne 0 -or $otherStaged.Count -gt 0) {
+        Write-Warning "暂存区存在其他待提交文件，已保留本地修改但跳过 README.md 自动提交与推送，请手动提交。"
+        $PendingUpdate.Committed = $true
+        return
+    }
+
+    & git -C $RepositoryRoot add -- README.md
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning '暂存 README.md 失败，已保留本地修改，请手动提交并推送。'
+        $PendingUpdate.Committed = $true
+        return
+    }
+
+    & git -C $RepositoryRoot commit --only -m "docs(readme): 更新 UPM 安装示例版本至 $tag" -- README.md
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning '自动提交 README.md 失败，已保留本地修改，请手动提交并推送。'
+        $PendingUpdate.Committed = $true
+        return
+    }
+    $PendingUpdate.Committed = $true
+
+    $upstream = & git -C $RepositoryRoot rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>$null
+    if ($LASTEXITCODE -ne 0 -or !$upstream) {
+        Write-Warning "README.md 已在本地提交，但当前分支未配置上游分支，请手动推送。"
+        return
+    }
+
+    $parts = ([string]$upstream).Trim().Split('/', 2)
+    if ($parts.Count -ne 2 -or $parts[0] -ne $RemoteName) {
+        Write-Warning "README.md 已在本地提交，但当前分支跟踪的是 $upstream 而非 $RemoteName，请手动推送。"
+        return
+    }
+
+    & git -C $RepositoryRoot push $RemoteName ("HEAD:" + $parts[1])
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "README.md 已在本地提交，但推送到 $RemoteName/$($parts[1]) 失败（退出码 $LASTEXITCODE），请手动执行 git push。"
+        return
+    }
+    Write-Host "已将 README.md 的示例版本更新（$tag）提交并推送到 $RemoteName/$($parts[1])。" -ForegroundColor Green
+}
+
+function Restore-ReadmeIfPending {
+    param([hashtable]$PendingUpdate)
+
+    if ($PendingUpdate -and !$PendingUpdate.Committed -and $PendingUpdate.OriginalBytes) {
+        try {
+            [IO.File]::WriteAllBytes($PendingUpdate.Path, $PendingUpdate.OriginalBytes)
+            Write-Host '已回滚 README.md 的未提交版本修改。' -ForegroundColor Yellow
+        } catch {
+            Write-Warning "回滚 README.md 失败，请手动检查：$_"
+        }
+    }
+}
+
+function Resolve-GhExecutable {
+    $cmd = Get-Command gh -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source) { return $cmd.Source }
+
+    $defaultPath = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'GitHub CLI\gh.exe'
+    if (Test-Path -LiteralPath $defaultPath -PathType Leaf) { return $defaultPath }
+    return $null
+}
+
+function Get-GitHubRepoSlug {
+    param([string]$RemoteUrl)
+
+    if ($RemoteUrl -and $RemoteUrl -match 'github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$') {
+        return $Matches[1]
+    }
+    return $null
+}
+
+function Get-UpstreamBranchName {
+    param([Parameter(Mandatory)][string]$RepositoryRoot, [Parameter(Mandatory)][string]$RemoteName)
+
+    $upstream = & git -C $RepositoryRoot rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>$null
+    if ($LASTEXITCODE -eq 0 -and $upstream) {
+        $parts = ([string]$upstream).Trim().Split('/', 2)
+        if ($parts.Count -eq 2 -and $parts[0] -eq $RemoteName) {
+            return $parts[1]
+        }
+    }
+    return 'main'
+}
+
+function Get-ChangelogReleaseEntry {
+    param([Parameter(Mandatory)][string]$RepositoryRoot, [Parameter(Mandatory)][string]$Version)
+
+    $changelogPath = Join-Path $RepositoryRoot 'CHANGELOG.md'
+    if (!(Test-Path -LiteralPath $changelogPath -PathType Leaf)) {
+        return @{ State = 'Missing'; Path = $changelogPath; Notes = $null }
+    }
+
+    $content = ([IO.File]::ReadAllText($changelogPath, [Text.Encoding]::UTF8)) -replace "`r`n", "`n"
+    $headerPattern = "(?m)^### v$([regex]::Escape($Version))(?:\s|$).*$"
+    $headerMatch = [regex]::Match($content, $headerPattern)
+    if (!$headerMatch.Success) {
+        return @{ State = 'NotFound'; Path = $changelogPath; Notes = $null }
+    }
+
+    $bodyStart = $headerMatch.Index + $headerMatch.Length
+    $rest = $content.Substring($bodyStart)
+    $endMatch = [regex]::Match($rest, '(?m)^(?:---\s*$|### v\d+\.\d+\.\d+(?:\s|$))')
+    $rawBody = if ($endMatch.Success) { $rest.Substring(0, $endMatch.Index) } else { $rest }
+    $body = $rawBody.Trim()
+    if (!$body) {
+        return @{ State = 'Empty'; Path = $changelogPath; Notes = $null }
+    }
+
+    $fullEntry = ($headerMatch.Value.TrimEnd() + "`n`n" + $body)
+    return @{ State = 'Ready'; Path = $changelogPath; Notes = $fullEntry }
+}
+
+function Read-ReleaseAction {
+    param([Parameter(Mandatory)][string]$Version)
+
+    Write-Host ''
+    Write-Host "是否创建 GitHub Release $Version 并上传两个安装包？" -ForegroundColor Cyan
+    Write-Host '  [D] 创建草稿（推荐，浏览器确认后再点发布）'
+    Write-Host '  [P] 直接正式发布'
+    Write-Host '  [N] 跳过（稍后手动发布）'
+    while ($true) {
+        $answer = (Read-Host '请输入选项 [D/P/N]').Trim()
+        switch -Regex ($answer) {
+            '^[Dd]$' { return 'draft' }
+            '^[Pp]$' { return 'publish' }
+            '^[Nn]$' { return 'skip' }
+            default { Write-Host '无效选项，请输入 D、P 或 N。' -ForegroundColor Yellow }
+        }
+    }
+}
+
+function Invoke-GitHubReleaseCreation {
+    param(
+        [Parameter(Mandatory)][string]$RepositoryRoot,
+        [Parameter(Mandatory)][string]$Version,
+        [Parameter(Mandatory)][string]$Tag,
+        [Parameter(Mandatory)][string]$OutputPath,
+        [Parameter(Mandatory)][string]$RemoteName,
+        [Parameter(Mandatory)][string]$RemoteUrl,
+        [switch]$Interactive,
+        [switch]$DraftRelease
+    )
+
+    $unityPackageFile = Join-Path $OutputPath "FinkFramework-$Version.unitypackage"
+    $tarballFile = Join-Path $OutputPath "FinkFramework-$Version.tgz"
+    $missingFiles = @()
+    foreach ($asset in $unityPackageFile, $tarballFile) {
+        if (!(Test-Path -LiteralPath $asset -PathType Leaf) -or (Get-Item -LiteralPath $asset).Length -eq 0) {
+            $missingFiles += $asset
+        }
+    }
+    if ($missingFiles.Count -gt 0) {
+        Write-Warning "缺少以下打包文件，无法自动创建 Release：`n  - $($missingFiles -join "`n  - ")"
+        Show-ReleaseNextSteps -Version $Version -Tag $Tag -OutputPath $OutputPath -RemoteUrl $RemoteUrl -TagPushed
+        return $false
+    }
+
+    $changelog = Get-ChangelogReleaseEntry -RepositoryRoot $RepositoryRoot -Version $Version
+    switch ($changelog.State) {
+        'Missing' {
+            Write-Warning '未找到 CHANGELOG.md，无法自动提取更新日志，已回退为手动发布步骤。'
+            Show-ReleaseNextSteps -Version $Version -Tag $Tag -OutputPath $OutputPath -RemoteUrl $RemoteUrl -TagPushed
+            return $false
+        }
+        'NotFound' {
+            Write-Warning "CHANGELOG.md 中未找到 ### v$Version 的更新日志，已跳过自动创建 Release，请补齐日志或手动发布。"
+            Show-ReleaseNextSteps -Version $Version -Tag $Tag -OutputPath $OutputPath -RemoteUrl $RemoteUrl -TagPushed
+            return $false
+        }
+        'Empty' {
+            Write-Warning "CHANGELOG.md 中 v$Version 段落正文为空，格式不完整，已跳过自动创建 Release。"
+            Show-ReleaseNextSteps -Version $Version -Tag $Tag -OutputPath $OutputPath -RemoteUrl $RemoteUrl -TagPushed
+            return $false
+        }
+    }
+
+    $gh = Resolve-GhExecutable
+    if (!$gh) {
+        Write-Warning '未检测到 GitHub CLI (gh)。请先执行 "winget install --id GitHub.cli" 并运行 "gh auth login"，已回退为手动发布步骤。'
+        Show-ReleaseNextSteps -Version $Version -Tag $Tag -OutputPath $OutputPath -RemoteUrl $RemoteUrl -TagPushed
+        return $false
+    }
+
+    & $gh auth status --hostname github.com *> $null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning 'GitHub CLI (gh) 尚未登录，请先运行 "gh auth login"，已回退为手动发布步骤。'
+        Show-ReleaseNextSteps -Version $Version -Tag $Tag -OutputPath $OutputPath -RemoteUrl $RemoteUrl -TagPushed
+        return $false
+    }
+
+    $repoSlug = Get-GitHubRepoSlug -RemoteUrl $RemoteUrl
+    if (!$repoSlug) {
+        Write-Warning "远端地址不是 GitHub 仓库（$RemoteUrl），无法自动创建 Release。"
+        Show-ReleaseNextSteps -Version $Version -Tag $Tag -OutputPath $OutputPath -RemoteUrl $RemoteUrl -TagPushed
+        return $false
+    }
+
+    & $gh release view $Version --repo $repoSlug *> $null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Warning "GitHub Release $Version 已存在（https://github.com/$repoSlug/releases/tag/$Version），已停止覆盖。"
+        return $false
+    }
+
+    $useDraft = [bool]$DraftRelease
+    if ($Interactive) {
+        $action = Read-ReleaseAction -Version $Version
+        if ($action -eq 'skip') {
+            Write-Host '已跳过创建 GitHub Release。'
+            Show-ReleaseNextSteps -Version $Version -Tag $Tag -OutputPath $OutputPath -RemoteUrl $RemoteUrl -TagPushed
+            return $false
+        }
+        $useDraft = ($action -eq 'draft')
+    }
+
+    $targetBranch = Get-UpstreamBranchName -RepositoryRoot $RepositoryRoot -RemoteName $RemoteName
+    $notesFile = Join-Path ([IO.Path]::GetTempPath()) ("fink-release-notes-$Version-" + [Guid]::NewGuid().ToString('N') + '.md')
+    try {
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        [IO.File]::WriteAllText($notesFile, $changelog.Notes + "`n", $utf8NoBom)
+
+        $ghArgs = @(
+            'release', 'create', $Version, $unityPackageFile, $tarballFile,
+            '--repo', $repoSlug,
+            '--target', $targetBranch,
+            '--title', $Version,
+            '--notes-file', $notesFile
+        )
+        if ($useDraft) { $ghArgs += '--draft' }
+
+        Write-Host "正在创建 GitHub Release $Version（目标分支 $targetBranch）…"
+        $releaseOutput = & $gh @ghArgs
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning "创建 GitHub Release 失败（退出码 $LASTEXITCODE），已回退为手动发布步骤。"
+            Show-ReleaseNextSteps -Version $Version -Tag $Tag -OutputPath $OutputPath -RemoteUrl $RemoteUrl -TagPushed
+            return $false
+        }
+
+        $releaseUrl = (@($releaseOutput) | Where-Object { $_ } | Select-Object -Last 1)
+        if ($useDraft) {
+            Write-Host "已创建 GitHub 草稿 Release $Version：$releaseUrl" -ForegroundColor Green
+            Write-Host '请在浏览器检查内容和附件后，点击 Publish release 完成发布。' -ForegroundColor Cyan
+        } else {
+            Write-Host "已正式发布 GitHub Release $Version：$releaseUrl" -ForegroundColor Green
+        }
+        return $true
+    }
+    finally {
+        if (Test-Path -LiteralPath $notesFile) {
+            Remove-Item -LiteralPath $notesFile -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Show-ReleaseNextSteps {
+    param(
+        [Parameter(Mandatory)][string]$Version,
+        [Parameter(Mandatory)][string]$Tag,
+        [Parameter(Mandatory)][string]$OutputPath,
+        [string]$RemoteUrl,
+        [switch]$TagPushed
+    )
+
+    Write-Host ''
+    Write-Host '下一步操作：' -ForegroundColor Cyan
+    if (!$TagPushed) {
+        Write-Host "  1. （可选）先用本地 UPM 目录或 .tgz 在测试工程验证安装"
+        Write-Host "  2. 再次运行脚本并选择模式 [5] 推送 $Tag 标签（会自动同步 README.md 并可创建 Release）"
+        Write-Host "  3. 或单独运行模式 [6] 创建 GitHub Release $Version"
+        return
+    }
+
+    $releaseUrl = 'GitHub Releases 页面'
+    $repoSlug = Get-GitHubRepoSlug -RemoteUrl $RemoteUrl
+    if ($repoSlug) {
+        $releaseUrl = "https://github.com/$repoSlug/releases/new"
+    }
+    Write-Host "  1. 打开 $releaseUrl"
+    Write-Host "  2. Tag 填写 $Version（Target 选 main），Title 填写 $Version"
+    Write-Host "  3. 粘贴 CHANGELOG.md 中 v$Version 的更新日志"
+    Write-Host "  4. 上传以下两个文件后点击 Publish release："
+    Write-Host "     - $OutputPath\FinkFramework-$Version.unitypackage"
+    Write-Host "     - $OutputPath\FinkFramework-$Version.tgz"
+}
+
 function Select-PackMode {
     param(
         [Parameter(Mandatory)][string]$Version,
@@ -105,7 +481,10 @@ function Select-PackMode {
         [Parameter(Mandatory)][string]$PackageOnlyTargetPath,
         [Parameter(Mandatory)][string]$TargetPath,
         [Parameter(Mandatory)][string]$RemoteName,
-        [string]$RemoteDisplay
+        [string]$RemoteDisplay,
+        [hashtable]$ReadmeStatus,
+        [hashtable]$ChangelogStatus,
+        [bool]$GhAvailable
     )
 
     $upmOnlyStatus = if (Test-Path -LiteralPath $UpmOnlyTargetPath) { '已存在' } else { '尚未生成' }
@@ -113,37 +492,57 @@ function Select-PackMode {
     $targetStatus = if (Test-Path -LiteralPath $TargetPath) { '已存在' } else { '尚未生成' }
     $upmGitExists = Test-Path -LiteralPath (Join-Path $TargetPath 'UPM/.git') -PathType Container
     $upmStatus = if ($upmGitExists) { '已检测到本地 UPM 仓库' } else { '未检测到本地 UPM 仓库' }
+    $readmeSummary = switch ($ReadmeStatus.State) {
+        'UpToDate' { "upm-$Version (已是最新)" }
+        'Outdated' { "upm-$($ReadmeStatus.Versions -join ', ') (推送时将自动更新为 $Tag)" }
+        'NotFound' { '未找到示例 URL（推送时会提示警告）' }
+        default { '未找到 README.md（推送时会提示警告）' }
+    }
+    $changelogSummary = switch ($ChangelogStatus.State) {
+        'Ready' { "已检测到 v$Version（格式正常）" }
+        'Empty' { "v$Version 正文为空（发 Release 时会警告跳过）" }
+        'NotFound' { "未找到 v$Version（发 Release 时会警告跳过）" }
+        default { '未找到 CHANGELOG.md（发 Release 时会警告跳过）' }
+    }
+    $ghSummary = if ($GhAvailable) { '已安装' } else { '未安装（发 Release 时将回退为手动步骤）' }
 
     Write-Host '========================================' -ForegroundColor Cyan
     Write-Host "  Fink Framework 打包工具 (v$Version)" -ForegroundColor Cyan
     Write-Host '========================================' -ForegroundColor Cyan
+    Write-Host '发版前请确认：EnvironmentState.FrameworkVersion 已更新、CHANGELOG.md 已补齐更新日志、代码改动已提交推送。' -ForegroundColor Yellow
+    Write-Host ''
     Write-Host "纯 UPM 目录：$UpmOnlyTargetPath ($upmOnlyStatus)"
     Write-Host "纯 unitypackage 目录：$PackageOnlyTargetPath ($packageOnlyStatus)"
     Write-Host "完整打包目录：$TargetPath ($targetStatus)"
     Write-Host "远端 ($RemoteName)：$RemoteDisplay"
     Write-Host "UPM 标签：$Tag ($upmStatus)"
+    Write-Host "README 示例标签：$readmeSummary"
+    Write-Host "CHANGELOG 状态：$changelogSummary"
+    Write-Host "GitHub CLI (gh)：$ghSummary"
     Write-Host ''
     Write-Host '请选择运行模式：'
     Write-Host '  [1] 仅导出 UPM 目录（不含 .unitypackage / .tgz，不做 Git 操作）'
     Write-Host '  [2] 仅打包 unitypackage（通过 Unity 导出，不含 UPM / .tgz，不做 Git 操作）'
     Write-Host '  [3] 完整双渠道打包（.unitypackage + .tgz + 带本地标签的 UPM 目录）'
-    Write-Host '  [4] 完整打包并推送 UPM 标签（输出目录尚未生成时使用）'
-    Write-Host '  [5] 仅推送已有 UPM 标签（已运行过模式 3 时使用）'
+    Write-Host '  [4] 完整打包并推送 UPM 标签（推送后同步 README，并可选创建 Release）'
+    Write-Host '  [5] 仅推送已有 UPM 标签（推送后同步 README，并可选创建 Release）'
+    Write-Host '  [6] 仅创建 GitHub Release（自动提取更新日志并上传两个安装包）'
     Write-Host '  [0] 退出'
     Write-Host ''
 
     while ($true) {
-        $choice = (Read-Host '请输入选项 [1/2/3/4/5/0]').Trim()
+        $choice = (Read-Host '请输入选项 [1/2/3/4/5/6/0]').Trim()
         switch ($choice) {
             '1' { return 'upm-only' }
             '2' { return 'package-only' }
             '3' { return 'pack' }
             '4' { return 'pack-push' }
             '5' { return 'push-only' }
+            '6' { return 'release-only' }
             '0' { return 'exit' }
             'q' { return 'exit' }
             'Q' { return 'exit' }
-            default { Write-Host '无效选项，请输入 1、2、3、4、5 或 0。' -ForegroundColor Yellow }
+            default { Write-Host '无效选项，请输入 1、2、3、4、5、6 或 0。' -ForegroundColor Yellow }
         }
     }
 }
@@ -285,14 +684,15 @@ function Export-TraditionalPackage {
 
 $originalOutputEncoding = [Console]::OutputEncoding
 $originalInputEncoding = [Console]::InputEncoding
+$pendingReadmeUpdate = $null
 try {
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [Console]::OutputEncoding = $utf8NoBom
     [Console]::InputEncoding = $utf8NoBom
 
-    $modeCount = @($UpmOnly, $PackageOnly, $PushUpm, $PushOnly | Where-Object { $_ }).Count
+    $modeCount = @($UpmOnly, $PackageOnly, $PushUpm, $PushOnly, $ReleaseOnly | Where-Object { $_ }).Count
     if ($modeCount -gt 1) {
-        throw '-UpmOnly、-PackageOnly、-PushUpm 与 -PushOnly 不能同时使用。'
+        throw '-UpmOnly、-PackageOnly、-PushUpm、-PushOnly 与 -ReleaseOnly 不能同时使用。'
     }
 
     $versionSource = Get-Content -LiteralPath "$repo/Assets/FinkFramework/Runtime/Environments/EnvironmentState.cs" -Raw -Encoding UTF8
@@ -310,13 +710,16 @@ try {
     $packageOnlyTarget = Resolve-PackFullPath -Path $packageOnlyOutput -BasePath $PWD.Path
     $target = Resolve-PackFullPath -Path $packOutput -BasePath $PWD.Path
 
-    if ($Interactive -and !$UpmOnly -and !$PackageOnly -and !$PushUpm -and !$PushOnly) {
+    if ($Interactive -and !$UpmOnly -and !$PackageOnly -and !$PushUpm -and !$PushOnly -and !$ReleaseOnly) {
         $remoteDisplay = "(无法读取远端 $Remote)"
         try {
             $remoteDisplay = Get-PackRemotePushUrl -Directory $repo -RemoteName $Remote
         } catch { }
 
-        $mode = Select-PackMode -Version $version -Tag $tag -UpmOnlyTargetPath $upmOnlyTarget -PackageOnlyTargetPath $packageOnlyTarget -TargetPath $target -RemoteName $Remote -RemoteDisplay $remoteDisplay
+        $readmeStatus = Get-ReadmeUpmStatus -RepositoryRoot $repo -Version $version
+        $changelogStatus = Get-ChangelogReleaseEntry -RepositoryRoot $repo -Version $version
+        $ghAvailable = [bool](Resolve-GhExecutable)
+        $mode = Select-PackMode -Version $version -Tag $tag -UpmOnlyTargetPath $upmOnlyTarget -PackageOnlyTargetPath $packageOnlyTarget -TargetPath $target -RemoteName $Remote -RemoteDisplay $remoteDisplay -ReadmeStatus $readmeStatus -ChangelogStatus $changelogStatus -GhAvailable $ghAvailable
         Write-Host ''
         switch ($mode) {
             'upm-only' { $UpmOnly = $true }
@@ -324,6 +727,7 @@ try {
             'pack' { }
             'pack-push' { $PushUpm = $true }
             'push-only' { $PushOnly = $true }
+            'release-only' { $ReleaseOnly = $true }
             'exit' {
                 Write-Host '已取消操作。'
                 return
@@ -333,6 +737,12 @@ try {
 
     if ($UpmOnly) {
         Export-UpmPackage -RepositoryRoot $repo -OutputPath $upmOnlyTarget -Version $version
+        return
+    }
+
+    if ($ReleaseOnly) {
+        $remoteUrl = Get-PackRemotePushUrl -Directory $repo -RemoteName $Remote
+        [void](Invoke-GitHubReleaseCreation -RepositoryRoot $repo -Version $version -Tag $tag -OutputPath $target -RemoteName $Remote -RemoteUrl $remoteUrl -Interactive:$Interactive -DraftRelease:$DraftRelease)
         return
     }
 
@@ -359,6 +769,14 @@ try {
 
         Invoke-PackGit -Directory $upm -GitArguments @('push', $remoteUrl, ($tagRef + ':' + $tagRef))
         Write-Host "已将 $tag 推送到 $Remote（$remoteUrl）。" -ForegroundColor Green
+
+        $pendingReadmeUpdate = Start-ReadmeUpmUpdate -RepositoryRoot $repo -Version $version
+        Complete-ReadmeUpmSync -RepositoryRoot $repo -Version $version -RemoteName $Remote -PendingUpdate $pendingReadmeUpdate
+        if ($Interactive) {
+            [void](Invoke-GitHubReleaseCreation -RepositoryRoot $repo -Version $version -Tag $tag -OutputPath $target -RemoteName $Remote -RemoteUrl $remoteUrl -Interactive -DraftRelease:$DraftRelease)
+        } else {
+            Show-ReleaseNextSteps -Version $version -Tag $tag -OutputPath $target -RemoteUrl $remoteUrl -TagPushed
+        }
         return
     }
 
@@ -384,6 +802,9 @@ try {
             Write-Host '已取消打包与推送。'
             return
         }
+
+        # 先更新 README.md，确保打包产物内的 README.md 也包含新版本标签；标签推送成功后再提交推送。
+        $pendingReadmeUpdate = Start-ReadmeUpmUpdate -RepositoryRoot $repo -Version $version
     }
 
     $sourceDescription = $null
@@ -473,9 +894,19 @@ try {
     if ($PushUpm) {
         Invoke-PackGit -Directory (Join-Path $activeTarget 'UPM') -GitArguments @('push', $remoteUrl, ($tagRef + ':' + $tagRef))
         Write-Host "已将 $tag 推送到 $Remote（$remoteUrl）。" -ForegroundColor Green
+
+        Complete-ReadmeUpmSync -RepositoryRoot $repo -Version $version -RemoteName $Remote -PendingUpdate $pendingReadmeUpdate
+        if ($Interactive) {
+            [void](Invoke-GitHubReleaseCreation -RepositoryRoot $repo -Version $version -Tag $tag -OutputPath $activeTarget -RemoteName $Remote -RemoteUrl $remoteUrl -Interactive -DraftRelease:$DraftRelease)
+        } else {
+            Show-ReleaseNextSteps -Version $version -Tag $tag -OutputPath $activeTarget -RemoteUrl $remoteUrl -TagPushed
+        }
+    } else {
+        Show-ReleaseNextSteps -Version $version -Tag $tag -OutputPath $activeTarget
     }
 }
 catch {
+    Restore-ReadmeIfPending -PendingUpdate $pendingReadmeUpdate
     if ($Interactive) {
         Write-Host ''
         Write-Host "错误：$($_.Exception.Message)" -ForegroundColor Red

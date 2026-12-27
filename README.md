@@ -160,14 +160,15 @@ Tools/
 | `1` | 仅导出 UPM 目录（不含 `.unitypackage` / `.tgz`，不做 Git 操作） | `-UpmOnly` | `Build/upm-<版本>/` |
 | `2` | 仅打包 `.unitypackage`（通过 Unity 批处理导出，不做 Git 操作） | `-PackageOnly` | `Build/unitypackage-<版本>/` |
 | `3` | 完整双渠道打包（`.unitypackage` + `.tgz` + 带本地标签的 `UPM/`） | 默认（无参数） | `Build/FinkFramework-<版本>/` |
-| `4` | 完整打包并推送 `upm-<版本>` 标签到远端 | `-PushUpm` | `Build/FinkFramework-<版本>/` |
-| `5` | 仅推送已生成的 `upm-<版本>` 标签（运行过模式 3 后使用） | `-PushOnly` | `Build/FinkFramework-<版本>/` |
+| `4` | 完整打包并推送 `upm-<版本>` 标签，推送后自动同步 README 示例版本并可选创建 Release | `-PushUpm` | `Build/FinkFramework-<版本>/` |
+| `5` | 仅推送已生成的 `upm-<版本>` 标签，推送后自动同步 README 示例版本并可选创建 Release | `-PushOnly` | `Build/FinkFramework-<版本>/` |
+| `6` | 仅创建 GitHub Release（自动提取 `CHANGELOG.md` 更新日志并上传两个安装包，需 `gh`） | `-ReleaseOnly` | `Build/FinkFramework-<版本>/` |
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File Tools/Pack-FinkFramework.ps1
 ```
 
-> Git URL 试装通过后，再在 GitHub 为同一版本创建 Release 并上传 `.unitypackage` 和 `.tgz`。
+> 自动创建 GitHub Release 依赖已安装并登录的 [GitHub CLI (`gh`)](https://cli.github.com/)；未安装或未登录时会自动提示并回退为手动发布步骤。命令行模式可追加 `-DraftRelease` 创建草稿。
 
 ---
 
