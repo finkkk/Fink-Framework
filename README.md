@@ -18,7 +18,7 @@
   <a href="#快速开始">快速开始</a> ·
   <a href="#核心模块">核心模块</a> ·
   <a href="#编辑器工具预览">编辑器工具</a> ·
-  <a href="#开发与发布">开发与发布</a> ·
+  <a href="#目录结构">目录结构</a> ·
   <a href="CHANGELOG.md">更新日志</a>
 </p>
 
@@ -141,34 +141,14 @@ https://github.com/finkkk/Fink-Framework.git#upm-1.2.1
 
 ---
 
-## 开发与发布
+## 目录结构
 
 ```text
 Assets/FinkFramework/
 ├── Runtime/          运行时核心模块与内置资源
 ├── Editor/           设置页、编辑器工具窗口与模板
 └── Plugins/          随框架分发的第三方代码及 DLL
-Tools/
-├── Pack-FinkFramework.bat   Windows 双击交互式打包入口
-└── Pack-FinkFramework.ps1   全功能打包脚本（兼容 PS 5.1 / PS 7+）
 ```
-
-版本读取自 `EnvironmentState.FrameworkVersion`。Windows 下直接双击 `Tools/Pack-FinkFramework.bat`，按菜单选择模式（也可在命令行调用 `Pack-FinkFramework.ps1`）：
-
-| 模式 | 功能 | CLI 参数 | 默认输出目录 |
-| :---: | :--- | :--- | :--- |
-| `1` | 仅导出 UPM 目录（不含 `.unitypackage` / `.tgz`，不做 Git 操作） | `-UpmOnly` | `Build/upm-<版本>/` |
-| `2` | 仅打包 `.unitypackage`（通过 Unity 批处理导出，不做 Git 操作） | `-PackageOnly` | `Build/unitypackage-<版本>/` |
-| `3` | 完整双渠道打包（`.unitypackage` + `.tgz` + 带本地标签的 `UPM/`） | 默认（无参数） | `Build/FinkFramework-<版本>/` |
-| `4` | 完整打包并推送 `upm-<版本>` 标签，推送后自动同步 README 示例版本并可选创建 Release | `-PushUpm` | `Build/FinkFramework-<版本>/` |
-| `5` | 仅推送已生成的 `upm-<版本>` 标签，推送后自动同步 README 示例版本并可选创建 Release | `-PushOnly` | `Build/FinkFramework-<版本>/` |
-| `6` | 仅创建 GitHub Release（自动提取 `CHANGELOG.md` 更新日志并上传两个安装包，需 `gh`） | `-ReleaseOnly` | `Build/FinkFramework-<版本>/` |
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File Tools/Pack-FinkFramework.ps1
-```
-
-> 自动创建 GitHub Release 依赖已安装并登录的 [GitHub CLI (`gh`)](https://cli.github.com/)；未安装或未登录时会自动提示并回退为手动发布步骤。命令行模式可追加 `-DraftRelease` 创建草稿。
 
 ---
 
