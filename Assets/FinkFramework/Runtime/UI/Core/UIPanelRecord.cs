@@ -3,6 +3,7 @@ using System.Threading;
 using Cysharp.Threading.Tasks;
 using FinkFramework.Runtime.UI.Base;
 using UnityEngine;
+using UnityScene = UnityEngine.SceneManagement.Scene;
 
 namespace FinkFramework.Runtime.UI.Core
 {
@@ -19,18 +20,18 @@ namespace FinkFramework.Runtime.UI.Core
         public int OperationVersion { get; set; }
         public GameObject ModalBackdrop { get; set; }
         public UIPanelTransitionOperation TransitionOperation { get; set; }
-        public int OwnerSceneHandle { get; set; }
+        public UnityScene? OwnerScene { get; set; }
 
         public UIPanelRecord(
             UIPanelKey key,
             string assetPath,
             UIOpenOptions options,
-            int ownerSceneHandle)
+            UnityScene? ownerScene)
         {
             Key = key;
             AssetPath = assetPath;
             Options = options;
-            OwnerSceneHandle = ownerSceneHandle;
+            OwnerScene = ownerScene;
             State = UIPanelState.Loading;
         }
     }

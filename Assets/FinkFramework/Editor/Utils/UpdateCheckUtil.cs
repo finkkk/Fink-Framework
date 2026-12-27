@@ -40,9 +40,12 @@ namespace FinkFramework.Editor.Utils
             return client;
         }
 
-        // 自动检查（InitializeOnLoad）
+        // 首次检查可能需要创建配置，等脚本重载和资源导入完成后再读取。
         [InitializeOnLoadMethod]
-        private static void CheckUpdateOnLoad() => _ = CheckUpdateAsync(false, false);
+        private static void CheckUpdateOnLoad()
+        {
+            EditorApplication.delayCall += () => _ = CheckUpdateAsync(false, false);
+        }
         
         /// <summary>
         /// 手动触发更新检查：忽略自动检查间隔，也不会改写自动检查时间。

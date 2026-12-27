@@ -95,7 +95,7 @@ namespace FinkFramework.Runtime.UI
                     panel ? panel.gameObject.name : string.Empty,
                     panel && panel.gameObject.activeInHierarchy,
                     record.Options.Lifetime,
-                    GetSceneName(record.OwnerSceneHandle)));
+                    GetSceneName(record.OwnerScene)));
             }
 
             return result;

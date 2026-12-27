@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using UnityEngine;
+using UnityScene = UnityEngine.SceneManagement.Scene;
 
 namespace FinkFramework.Runtime.UI.Surface
 {
@@ -11,7 +12,7 @@ namespace FinkFramework.Runtime.UI.Surface
         public UISurfaceId Id { get; }
         public Canvas Canvas { get; }
         public UISurfaceLifetime Lifetime { get; }
-        public int OwnerSceneHandle { get; }
+        public UnityScene? OwnerScene { get; }
         public string OwnerSceneName { get; }
 
         public bool IsValid => Canvas;
@@ -28,8 +29,8 @@ namespace FinkFramework.Runtime.UI.Surface
             Id = id;
             Canvas = canvas;
             Lifetime = lifetime;
-            OwnerSceneHandle = canvas ? canvas.gameObject.scene.handle : -1;
-            OwnerSceneName = canvas ? canvas.gameObject.scene.name : string.Empty;
+            OwnerScene = canvas ? canvas.gameObject.scene : (UnityScene?)null;
+            OwnerSceneName = OwnerScene?.name ?? string.Empty;
             Transform root = fallbackRoot ? fallbackRoot : canvas ? canvas.transform : null;
             this.layerRoots = layerRoots ?? BuildLayerRoots(root);
         }

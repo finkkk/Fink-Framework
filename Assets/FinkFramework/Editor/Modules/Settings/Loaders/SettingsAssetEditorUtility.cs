@@ -49,7 +49,8 @@ namespace FinkFramework.Editor.Modules.Settings.Loaders
             }
             asset = ScriptableObject.CreateInstance<T>();
             AssetDatabase.CreateAsset(asset, path);
-            if (!AssetDatabase.Contains(asset))
+            // 导入期间数据库索引可能尚未更新，只清理未持久化的临时对象。
+            if (!EditorUtility.IsPersistent(asset))
             {
                 UnityEngine.Object.DestroyImmediate(asset);
                 throw new InvalidOperationException($"无法创建配置：{path}");

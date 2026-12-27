@@ -1,4 +1,9 @@
 using UnityScene = UnityEngine.SceneManagement.Scene;
+#if UNITY_6000_5_OR_NEWER
+using SceneId = System.UInt64;
+#else
+using SceneId = System.Int32;
+#endif
 
 namespace FinkFramework.Runtime.Scene
 {
@@ -19,10 +24,15 @@ namespace FinkFramework.Runtime.Scene
         public string Name => Scene.name;
 
         /// <summary>Unity 场景实例句柄，可用于日志和诊断。</summary>
-        public int InstanceId => Scene.handle;
+        public SceneId InstanceId =>
+#if UNITY_6000_5_OR_NEWER
+            Scene.handle.GetRawData();
+#else
+            Scene.handle;
+#endif
 
         /// <summary>Unity 场景实例句柄的简短别名。</summary>
-        public int Handle => Scene.handle;
+        public SceneId Handle => InstanceId;
 
         /// <summary>场景当前是否仍然有效且已加载。</summary>
         public bool IsLoaded => Scene.IsValid() && Scene.isLoaded;

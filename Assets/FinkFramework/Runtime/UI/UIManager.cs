@@ -14,6 +14,7 @@ using FinkFramework.Runtime.Utils;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using Object = UnityEngine.Object;
+using UnityScene = UnityEngine.SceneManagement.Scene;
 
 namespace FinkFramework.Runtime.UI
 {
@@ -124,7 +125,7 @@ namespace FinkFramework.Runtime.UI
                 key,
                 assetPath,
                 options,
-                ResolveOwnerSceneHandle(surface, options.Lifetime));
+                ResolveOwnerScene(surface, options.Lifetime));
             if (!repository.Add(record))
                 return null;
 
@@ -170,7 +171,7 @@ namespace FinkFramework.Runtime.UI
                     key,
                     assetPath,
                     options,
-                    ResolveOwnerSceneHandle(surface, options.Lifetime));
+                    ResolveOwnerScene(surface, options.Lifetime));
                 if (!repository.Add(record))
                     return null;
 
@@ -216,7 +217,7 @@ namespace FinkFramework.Runtime.UI
                 panel.transform.SetParent(targetRoot, false);
 
             record.Options = options;
-            record.OwnerSceneHandle = ResolveOwnerSceneHandle(surface, options.Lifetime);
+            record.OwnerScene = ResolveOwnerScene(surface, options.Lifetime);
             panel.Context.Layer = options.Layer;
             panel.gameObject.SetActive(false);
             return panel;
@@ -306,7 +307,7 @@ namespace FinkFramework.Runtime.UI
                 key,
                 assetPath,
                 options,
-                ResolveOwnerSceneHandle(surface, options.Lifetime));
+                ResolveOwnerScene(surface, options.Lifetime));
             if (!repository.Add(record))
                 return null;
 
@@ -347,7 +348,7 @@ namespace FinkFramework.Runtime.UI
                     key,
                     assetPath,
                     options,
-                    ResolveOwnerSceneHandle(surface, options.Lifetime));
+                    ResolveOwnerScene(surface, options.Lifetime));
                 if (!repository.Add(record))
                     return null;
 
@@ -490,7 +491,7 @@ namespace FinkFramework.Runtime.UI
                 }
 
                 record.Options = options;
-                record.OwnerSceneHandle = ResolveOwnerSceneHandle(surface, options.Lifetime);
+                record.OwnerScene = ResolveOwnerScene(surface, options.Lifetime);
                 panel.Context.Layer = options.Layer;
                 applyArgs?.Invoke(panel);
                 if (record.Removed || !panel || record.State == UIPanelState.Disposed)
@@ -690,12 +691,12 @@ namespace FinkFramework.Runtime.UI
         /// <summary>
         /// 释放归属于指定场景的场景级面板。持久面板以及其他场景的面板不受影响。
         /// </summary>
-        public int CloseScenePanels(UnityEngine.SceneManagement.Scene scene)
+        public int CloseScenePanels(UnityScene scene)
         {
             if (!scene.IsValid())
                 return 0;
 
-            return CloseScenePanels(scene.handle);
+            return CloseScenePanelsCore(scene);
         }
 
         /// <summary>销毁全部面板实例和对应的面板资源引用。</summary>
@@ -921,16 +922,16 @@ namespace FinkFramework.Runtime.UI
         private static UIPanelKey BuildKey<T>(UIOpenOptions options) where T : BasePanel =>
             new(UIPanelId.From<T>(), options.InstanceId, options.SurfaceId);
 
-        private static int ResolveOwnerSceneHandle(
+        private static UnityScene? ResolveOwnerScene(
             UISurface surface,
             UIPanelLifetime lifetime)
         {
             if (lifetime == UIPanelLifetime.Persistent)
-                return -1;
+                return null;
 
             return surface.Lifetime == UISurfaceLifetime.Scene
-                ? surface.OwnerSceneHandle
-                : SceneManager.GetActiveScene().handle;
+                ? surface.OwnerScene
+                : SceneManager.GetActiveScene();
         }
 
         private bool TryResolveSurface(UISurfaceId surfaceId, out UISurface surface)
@@ -1228,14 +1229,14 @@ namespace FinkFramework.Runtime.UI
             }
         }
 
-        private int CloseScenePanels(int sceneHandle)
+        private int CloseScenePanelsCore(UnityScene scene)
         {
             int closed = 0;
             var affectedSurfaces = new HashSet<UISurfaceId>();
             foreach (UIPanelRecord record in repository.Snapshot())
             {
                 if (record.Options.Lifetime == UIPanelLifetime.Scene
-                    && record.OwnerSceneHandle == sceneHandle
+                    && record.OwnerScene == scene
                     && CloseRecord(record, true, false))
                 {
                     closed++;
@@ -1249,14 +1250,15 @@ namespace FinkFramework.Runtime.UI
             return closed;
         }
 
-        private void HandleSceneUnloaded(UnityEngine.SceneManagement.Scene scene)
+        private void HandleSceneUnloaded(UnityScene scene)
         {
-            CloseScenePanels(scene.handle);
+            // 卸载回调中的场景可能已失效，仍需按原场景实例清理。
+            CloseScenePanelsCore(scene);
 
             foreach (UISurface surface in surfaces.Snapshot())
             {
                 if (surface.Lifetime != UISurfaceLifetime.Scene
-                    || surface.OwnerSceneHandle != scene.handle)
+                    || surface.OwnerScene != scene)
                     continue;
 
                 CloseSurface(surface.Id, true);
@@ -1267,19 +1269,13 @@ namespace FinkFramework.Runtime.UI
                 runtimeRoot.SetMainCamera(null);
         }
 
-        private static string GetSceneName(int sceneHandle)
+        private static string GetSceneName(UnityScene? ownerScene)
         {
-            if (sceneHandle < 0)
+            if (!ownerScene.HasValue)
                 return "跨场景";
 
-            for (int index = 0; index < SceneManager.sceneCount; index++)
-            {
-                UnityEngine.SceneManagement.Scene scene = SceneManager.GetSceneAt(index);
-                if (scene.handle == sceneHandle)
-                    return scene.name;
-            }
-
-            return $"已卸载场景 ({sceneHandle})";
+            UnityScene scene = ownerScene.Value;
+            return scene.IsValid() && scene.isLoaded ? scene.name : $"已卸载场景 ({scene.handle})";
         }
 
         private void HandleEnterTransitionCompleted(UIPanelRecord record, BasePanel panel)
