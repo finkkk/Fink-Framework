@@ -30,7 +30,7 @@ namespace FinkFramework.Editor.Modules.Settings.Providers
             GUILayout.Space(10);
             
             // ===== Logo =====
-            var logo = AssetDatabase.LoadAssetAtPath<Texture2D>("Assets/FinkFramework/Editor/EditorResources/Icon/FinkFramework_logo.png");
+            var logo = AssetDatabase.LoadAssetAtPath<Texture2D>(FrameworkInstallInfo.EditorResource("Icon/FinkFramework_logo.png"));
             
             if (logo != null)
             {
@@ -107,8 +107,7 @@ namespace FinkFramework.Editor.Modules.Settings.Providers
             if (GUILayout.Button("立即检查更新", FFEditorStyles.SmallButton, GUILayout.Width(120)))
                 UpdateCheckUtil.CheckUpdateManual();
 
-            if (GUILayout.Button("强制重装最新版", FFEditorStyles.SmallButton, GUILayout.Width(120)))
-                UpdateCheckUtil.ForceUpdateLatest();
+            UpdateCheckUtil.DrawInstallButton(FFEditorStyles.SmallButton, GUILayout.Width(120));
 
             GUILayout.EndHorizontal();
             

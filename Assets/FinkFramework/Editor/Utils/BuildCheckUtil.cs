@@ -75,7 +75,7 @@ namespace FinkFramework.Editor.Utils
         private static bool IsIgnored(string path)
         {
             // 排除框架自身
-            if (path.StartsWith("Assets/FinkFramework/", StringComparison.Ordinal))
+            if (FrameworkInstallInfo.Contains(path))
                 return true;
 
             // 可扩展 ignore 列表

@@ -15,7 +15,7 @@ namespace FinkFramework.Editor.Utils
     {
         static FrameworkInitUtil()
         {
-            CheckFrameworkRootPath();
+            EditorApplication.delayCall += CheckFrameworkRootPath;
             CreateDataFolders();
             TryShowWelcomeWindow();
         }
@@ -24,22 +24,19 @@ namespace FinkFramework.Editor.Utils
 
         private static void CheckFrameworkRootPath()
         {
-            const string correctPath = "Assets/FinkFramework";
-
-            if (!Directory.Exists(correctPath))
+            if (FrameworkInstallInfo.IsPackage)
             {
-                EditorApplication.delayCall += () =>
-                {
-                    EditorUtility.DisplayDialog(
-                        "Fink Framework 错误位置",
-                        "检测到 FinkFramework 文件夹不在项目根目录下！\n\n" +
-                        "正确路径必须为：\n" +
-                        "Assets/FinkFramework/\n\n" +
-                        "请将整个文件夹恢复到该路径，否则框架功能将无法正常工作。",
-                        "我知道了"
-                    );
-                };
+                if (Directory.Exists(FrameworkInstallInfo.AssetsRoot))
+                    Debug.LogWarning("[Fink Framework] 同时检测到 UPM 包和 Assets/FinkFramework 目录，请仅保留一种安装方式。");
+                return;
             }
+
+            if (FrameworkInstallInfo.Root == FrameworkInstallInfo.AssetsRoot)
+                return;
+
+            EditorUtility.DisplayDialog("Fink Framework 错误位置",
+                $"请将框架目录恢复到 {FrameworkInstallInfo.AssetsRoot}/，或通过 Package Manager 安装。",
+                "我知道了");
         }
 
         #endregion

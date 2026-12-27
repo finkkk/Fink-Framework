@@ -7,6 +7,7 @@ using FinkFramework.Runtime.Settings.ScriptableObjects;
 using FinkFramework.Runtime.UI.Base;
 using FinkFramework.Runtime.UI.Layout;
 using FinkFramework.Runtime.UI.Transitions;
+using FinkFramework.Editor.Utils;
 using FinkFramework.Runtime.Utils;
 using UnityEditor;
 using UnityEngine;
@@ -610,13 +611,12 @@ namespace FinkFramework.Editor.Modules.UI
                 Directory.CreateDirectory(scriptPath);
 
             // 加载模板
-            TextAsset templateAsset = AssetDatabase.LoadAssetAtPath<TextAsset>(
-                "Assets/FinkFramework/Editor/EditorResources/UI/template_ui_panel.txt"
-            );
+            string templatePath = FrameworkInstallInfo.EditorResource("UI/template_ui_panel.txt");
+            TextAsset templateAsset = AssetDatabase.LoadAssetAtPath<TextAsset>(templatePath);
 
             if (!templateAsset)
             {
-                LogUtil.Error("UIBuilderWindow", "模板文件未找到：Assets/FinkFramework/Editor/EditorResources/UI/template_ui_panel.txt");
+                LogUtil.Error("UIBuilderWindow", $"模板文件未找到：{templatePath}");
                 EditorUtility.DisplayDialog(
                     "无法创建 UI 面板",
                     "未找到 UI 面板脚本模板，请确认框架文件完整。",
@@ -1081,7 +1081,7 @@ namespace FinkFramework.Editor.Modules.UI
         {
             string typeFolder = useTMP ? "TMP" : "Legacy";
 
-            return $"Assets/FinkFramework/Editor/EditorResources/UI/UIBuilder/{typeFolder}/{prefabName}.prefab";
+            return FrameworkInstallInfo.EditorResource($"UI/UIBuilder/{typeFolder}/{prefabName}.prefab");
         }
 
         private static void CreateDemoControl(string prefabName, bool useTMP, Transform parent)

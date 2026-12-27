@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using FinkFramework.Runtime.Localization;
+using FinkFramework.Editor.Utils;
 using FinkFramework.Runtime.Utils;
 using Newtonsoft.Json.Linq;
 using TMPro;
@@ -23,8 +24,6 @@ namespace FinkFramework.Editor.Modules.Localization
     {
         private const string LogModule = "LocalizationQATool";
         private const int MaxLoggedIssuesPerType = 20;
-        private const string FrameworkLocalizationRuntimePath =
-            "Assets/FinkFramework/Runtime/Localization/";
         private static readonly Regex LiteralLocalizationCallPattern = new Regex(
             @"\bLocalizationManager\s*\.\s*(?:Get|TryGet|Format)(?:Async)?\s*\(\s*""(?<key>(?:\\.|[^""\\])*)""",
             RegexOptions.Compiled);
@@ -82,7 +81,7 @@ namespace FinkFramework.Editor.Modules.Localization
             foreach (string guid in scriptGuids)
             {
                 string path = AssetDatabase.GUIDToAssetPath(guid);
-                if (string.IsNullOrEmpty(path) || path.StartsWith("Assets/FinkFramework/", StringComparison.Ordinal) || !File.Exists(path))
+                if (string.IsNullOrEmpty(path) || FrameworkInstallInfo.Contains(path) || !File.Exists(path))
                     continue;
 
                 string content = File.ReadAllText(path);
@@ -94,7 +93,7 @@ namespace FinkFramework.Editor.Modules.Localization
             foreach (string guid in prefabGuids)
             {
                 string path = AssetDatabase.GUIDToAssetPath(guid);
-                if (string.IsNullOrEmpty(path) || path.StartsWith("Assets/FinkFramework/", StringComparison.Ordinal) || !File.Exists(path))
+                if (string.IsNullOrEmpty(path) || FrameworkInstallInfo.Contains(path) || !File.Exists(path))
                     continue;
 
                 string content = File.ReadAllText(path);
@@ -973,7 +972,7 @@ namespace FinkFramework.Editor.Modules.Localization
                     result,
                     issues);
                 if (!assetPath.StartsWith(
-                        FrameworkLocalizationRuntimePath,
+                        FrameworkInstallInfo.Root + "/Runtime/Localization/",
                         StringComparison.OrdinalIgnoreCase))
                 {
                     ScanDynamicScriptPattern(source, assetPath, result, issues);

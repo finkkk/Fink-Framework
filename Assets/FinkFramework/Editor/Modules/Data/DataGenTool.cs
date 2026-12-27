@@ -7,6 +7,7 @@ using System.Text;
 using FinkFramework.Runtime.Data;
 using FinkFramework.Runtime.Environments;
 using FinkFramework.Runtime.Settings.Loaders;
+using FinkFramework.Editor.Utils;
 using FinkFramework.Runtime.Utils;
 using UnityEditor;
 using UnityEngine;
@@ -184,9 +185,10 @@ namespace FinkFramework.Editor.Modules.Data
             string className = TextsUtil.ToPascalCase(fileName);
             
             // ---------- 2. 读取模板 ----------
-            var templateAsset = AssetDatabase.LoadAssetAtPath<TextAsset>("Assets/FinkFramework/Editor/EditorResources/Data/template_data.txt");
+            string templatePath = FrameworkInstallInfo.EditorResource("Data/template_data.txt");
+            var templateAsset = AssetDatabase.LoadAssetAtPath<TextAsset>(templatePath);
             if (!templateAsset)
-                throw new FileNotFoundException("未找到模板文件：Assets/FinkFramework/Editor/EditorResources/Data/template_data.txt");
+                throw new FileNotFoundException($"未找到模板文件：{templatePath}");
             string? template = templateAsset?.text;
 
             // ---------- 3. 打开 Excel 文件 ----------
@@ -277,9 +279,10 @@ namespace FinkFramework.Editor.Modules.Data
 
         private static void GenerateContainerClass(ExcelMeta meta)
         {
-            var templateAsset = AssetDatabase.LoadAssetAtPath<TextAsset>("Assets/FinkFramework/Editor/EditorResources/Data/template_container.txt");
+            string templatePath = FrameworkInstallInfo.EditorResource("Data/template_container.txt");
+            var templateAsset = AssetDatabase.LoadAssetAtPath<TextAsset>(templatePath);
             if (!templateAsset)
-                throw new FileNotFoundException("未找到模板文件：Assets/FinkFramework/Editor/EditorResources/Data/template_container.txt");
+                throw new FileNotFoundException($"未找到模板文件：{templatePath}");
             string className  = meta.ClassName;
             string excelPath  = meta.ExcelPath;
             

@@ -7,15 +7,22 @@ using FinkFramework.Runtime.Settings.Loaders;
 using FinkFramework.Runtime.Utils;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
+using UnityEditor.PackageManager.Requests;
 using UnityEngine;
+using PackageManagerClient = UnityEditor.PackageManager.Client;
+using PackageSource = UnityEditor.PackageManager.PackageSource;
+using PackageStatusCode = UnityEditor.PackageManager.StatusCode;
+using PackageInfo = UnityEditor.PackageManager.PackageInfo;
 
 namespace FinkFramework.Editor.Utils
 {
     public static class UpdateCheckUtil
     {
         // GitHub 最新正式 Release 接口。
-        private const string VersionUrl = "https://api.github.com/repos/finkkk/Fink-Framework/releases/latest";
+        private const string RepositoryApi = "https://api.github.com/repos/finkkk/Fink-Framework";
+        private const string VersionUrl = RepositoryApi + "/releases/latest";
         private const string ReleasesUrl = "https://github.com/finkkk/Fink-Framework/releases";
+        private const string PendingPackageVersionKey = "FinkFramework.PendingGitUpdateVersion";
 
         // EditorPrefs 是全局的，必须按项目隔离，否则一个项目的检查记录会影响其他项目。
         private static string LastCheckKey =>
@@ -27,6 +34,7 @@ namespace FinkFramework.Editor.Utils
         // 编辑器启动后的自动检查尚未结束时，保留用户主动点击的意图，不能静默丢弃。
         private static bool _manualCheckQueued;
         private static bool _forceUpdateQueued;
+        private static AddRequest _packageUpdateRequest;
 
         private static HttpClient CreateHttpClient()
         {
@@ -44,15 +52,42 @@ namespace FinkFramework.Editor.Utils
         [InitializeOnLoadMethod]
         private static void CheckUpdateOnLoad()
         {
-            EditorApplication.delayCall += () => _ = CheckUpdateAsync(false, false);
+            EditorApplication.delayCall += () =>
+            {
+                ReportPackageUpdateAfterReload();
+                _ = CheckUpdateAsync(false, false);
+            };
         }
         
+        internal static void DrawInstallButton(GUIStyle style, GUILayoutOption width)
+        {
+            if (FrameworkInstallInfo.IsPackage)
+            {
+                if (GUILayout.Button("打开包管理器", style, width))
+                    OpenPackageManager();
+            }
+            else if (FrameworkInstallInfo.CanStartLegacyUpdate &&
+                     GUILayout.Button("强制重装最新版", style, width))
+            {
+                ForceUpdateLatest();
+            }
+        }
+
+        private static void OpenPackageManager() =>
+            UnityEditor.PackageManager.UI.Window.Open(FrameworkInstallInfo.PackageName);
+
         /// <summary>
         /// 手动触发更新检查：忽略自动检查间隔，也不会改写自动检查时间。
         /// 若已有自动检查在执行，则在其结束后补做一次手动检查。
         /// </summary>
         public static void CheckUpdateManual()
         {
+            if (_packageUpdateRequest != null)
+            {
+                ShowManualCheckNotification("Package Manager 正在更新 Fink Framework。");
+                return;
+            }
+
             if (_checking)
             {
                 _manualCheckQueued = true;
@@ -70,6 +105,12 @@ namespace FinkFramework.Editor.Utils
         /// </summary>
         public static void ForceUpdateLatest()
         {
+            if (!FrameworkInstallInfo.CanStartLegacyUpdate)
+            {
+                LogUtil.Warn("框架强制重装", "仅标准 Assets 安装支持重装。UPM 包请通过 Package Manager 管理。");
+                return;
+            }
+
             if (_checking)
             {
                 _forceUpdateQueued = true;
@@ -180,6 +221,18 @@ namespace FinkFramework.Editor.Utils
                     }
                 }
 
+                // Git 包的发布标签独立于 Release 附件。UPM 安装不进入传统包的下载和导入流程。
+                if (FrameworkInstallInfo.IsPackage)
+                {
+                    await NotifyPackageUpdate(currentVersion, latestVersion, isManual);
+                    return;
+                }
+                if (!FrameworkInstallInfo.CanStartLegacyUpdate)
+                {
+                    LogUtil.Warn("版本更新检查", $"发现新版本 {latestVersion}，请先确认框架安装位置。{ReleasesUrl}");
+                    return;
+                }
+
                 string packageUrl = FindPackageUrl(data, latestVersion);
                 if (string.IsNullOrEmpty(packageUrl))
                 {
@@ -241,6 +294,115 @@ namespace FinkFramework.Editor.Utils
             EditorWindow.focusedWindow?.ShowNotification(new GUIContent(message));
         }
 
+        private static async Task NotifyPackageUpdate(string current, string latest, bool isManual)
+        {
+            string message = $"Fink Framework 发布了新版本：{current} → {latest}。";
+            if (GetInstalledGitPackage() == null)
+            {
+                LogUtil.Warn("版本更新检查", message + " 请通过原安装来源更新本地或嵌入包。");
+                return;
+            }
+
+            // 主仓库发布与 UPM 标签可能不同步，确认标签存在后才提供安装地址。
+            string tag = "upm-" + latest;
+            using var response = await Client.GetAsync($"{RepositoryApi}/git/ref/tags/{tag}");
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                LogUtil.Info("版本更新检查", message + " 暂未找到对应的 UPM 标签。");
+                return;
+            }
+            response.EnsureSuccessStatusCode();
+            string url = $"https://github.com/finkkk/Fink-Framework.git#{tag}";
+            string instructions = "在 Package Manager 中选择 Add package from git URL，粘贴以下地址更新：\n" + url;
+            if (!isManual)
+            {
+                LogUtil.Warn("版本更新检查", message + "\n" + instructions);
+                return;
+            }
+
+            EditorApplication.delayCall += () => ShowPackageUpdateDialog(message, latest, url);
+        }
+
+        private static PackageInfo GetInstalledGitPackage()
+        {
+            var package = PackageInfo.FindForAssembly(typeof(UpdateCheckUtil).Assembly);
+            return package?.name == FrameworkInstallInfo.PackageName && package.source == PackageSource.Git
+                ? package
+                : null;
+        }
+
+        private static void ShowPackageUpdateDialog(string message, string latest, string url)
+        {
+            if (GetInstalledGitPackage() == null || _packageUpdateRequest != null) return;
+
+            int choice = EditorUtility.DisplayDialogComplex("Fink Framework 版本更新",
+                $"{message}\n\nUnity Package Manager 将从此 Git URL 安装，更新后 Unity 会重新编译脚本。\n{url}",
+                $"更新到 {latest}", "稍后", "复制地址并打开包管理器");
+
+            if (choice == 0)
+                StartPackageUpdate(latest, url);
+            else if (choice == 2)
+            {
+                EditorGUIUtility.systemCopyBuffer = url;
+                OpenPackageManager();
+            }
+        }
+
+        private static void StartPackageUpdate(string latest, string url)
+        {
+            if (GetInstalledGitPackage() == null || _packageUpdateRequest != null) return;
+
+            try
+            {
+                _packageUpdateRequest = PackageManagerClient.Add(url);
+                SessionState.SetString(PendingPackageVersionKey, latest);
+                EditorApplication.update += PollPackageUpdate;
+                ShowManualCheckNotification($"Package Manager 正在安装 Fink Framework {latest}…");
+                LogUtil.Info("框架更新", $"已向 Package Manager 请求安装 Fink Framework {latest}。");
+            }
+            catch (Exception ex)
+            {
+                LogUtil.Error("框架更新", $"无法请求 Package Manager 更新：{ex.Message}\n可在 Package Manager 里手动添加：{url}");
+            }
+        }
+
+        private static void PollPackageUpdate()
+        {
+            if (!_packageUpdateRequest.IsCompleted) return;
+
+            EditorApplication.update -= PollPackageUpdate;
+            var request = _packageUpdateRequest;
+            _packageUpdateRequest = null;
+            string expectedVersion = SessionState.GetString(PendingPackageVersionKey, string.Empty);
+            SessionState.EraseString(PendingPackageVersionKey);
+
+            if (request.Status != PackageStatusCode.Success)
+            {
+                LogUtil.Error("框架更新", $"Package Manager 更新失败：{request.Error?.message}\n可重新检查更新，复制新版 Git URL 后手动安装。");
+                return;
+            }
+
+            ReportInstalledPackageVersion(expectedVersion, request.Result);
+        }
+
+        private static void ReportPackageUpdateAfterReload()
+        {
+            // 安装框架本身可能触发程序集重载，导致旧请求的回调没有机会运行。
+            string expectedVersion = SessionState.GetString(PendingPackageVersionKey, string.Empty);
+            if (string.IsNullOrEmpty(expectedVersion)) return;
+
+            SessionState.EraseString(PendingPackageVersionKey);
+            ReportInstalledPackageVersion(expectedVersion, GetInstalledGitPackage());
+        }
+
+        private static void ReportInstalledPackageVersion(string expectedVersion, PackageInfo package)
+        {
+            if (package?.name == FrameworkInstallInfo.PackageName && package.version == expectedVersion)
+                LogUtil.Success("框架更新", $"Package Manager 已安装 Fink Framework {expectedVersion}。");
+            else
+                LogUtil.Warn("框架更新", $"尚未确认 Fink Framework {expectedVersion} 安装完成，请在 Package Manager 中查看。");
+        }
+
         private static string FindPackageUrl(JObject release, string version)
         {
             JArray assets = release["assets"] as JArray;
@@ -278,6 +440,8 @@ namespace FinkFramework.Editor.Utils
         private static void ShowUpdateDialog(
             string currentVersion, string latestVersion, string packageUrl, bool forceUpdate)
         {
+            if (!FrameworkInstallInfo.CanStartLegacyUpdate) return;
+
             if (forceUpdate)
             {
                 // 强制重装已经在 ForceUpdateLatest 中完成风险确认，这里直接进入下载。

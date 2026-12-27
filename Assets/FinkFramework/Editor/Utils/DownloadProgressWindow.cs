@@ -31,6 +31,8 @@ namespace FinkFramework.Editor.Utils
 
         internal static void Start(string packageUrl, string packagePath, string latestVersion)
         {
+            if (!FrameworkInstallInfo.CanStartLegacyUpdate) return;
+
             if (!Uri.TryCreate(packageUrl, UriKind.Absolute, out Uri uri)
                 || !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
             {
@@ -134,6 +136,8 @@ namespace FinkFramework.Editor.Utils
 
         private void BeginDownload()
         {
+            if (!FrameworkInstallInfo.CanStartLegacyUpdate) return;
+
             if (_request != null)
                 CancelDownload("重新开始下载。");
 

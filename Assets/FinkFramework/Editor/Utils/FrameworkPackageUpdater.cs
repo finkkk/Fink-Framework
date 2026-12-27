@@ -14,7 +14,7 @@ namespace FinkFramework.Editor.Utils
     [InitializeOnLoad]
     internal static class FrameworkPackageUpdater
     {
-        private const string FrameworkPath = "Assets/FinkFramework";
+        private const string FrameworkPath = FrameworkInstallInfo.AssetsRoot;
         private const string BackupPath = "Library/FinkFrameworkUpdateBackup";
         private const string JournalPath = "Library/FinkFrameworkUpdate.json";
         private const string PackagePath = "Library/FinkFrameworkUpdate.unitypackage";
@@ -38,6 +38,8 @@ namespace FinkFramework.Editor.Utils
 
         internal static void Start(string packagePath)
         {
+            if (!FrameworkInstallInfo.CanStartLegacyUpdate) return;
+
             if (string.IsNullOrEmpty(packagePath) || !File.Exists(packagePath))
             {
                 EditorUtility.DisplayDialog("Fink Framework 更新", "更新包不存在，更新已取消。", "确定");
@@ -165,6 +167,8 @@ namespace FinkFramework.Editor.Utils
 
         private static bool IsCurrentPackage(string packageName)
         {
+            if (!FrameworkInstallInfo.CanUseLegacyUpdater) return false;
+
             UpdateJournal journal = ReadJournal();
             if (journal is not { state: ImportingState }
                 || string.IsNullOrEmpty(journal.packagePath)
@@ -197,6 +201,9 @@ namespace FinkFramework.Editor.Utils
 
         private static void RecoverInterruptedUpdate()
         {
+            // 切换到 UPM 后保留旧日志和备份，不能将 Assets 副本恢复到同一工程中。
+            if (!FrameworkInstallInfo.CanUseLegacyUpdater) return;
+
             UpdateJournal journal = ReadJournal();
             if (journal == null) return;
 
@@ -218,6 +225,7 @@ namespace FinkFramework.Editor.Utils
         private static void FailAndRollback(string message)
         {
             Debug.LogError("[Fink Framework] " + message);
+            if (!FrameworkInstallInfo.CanUseLegacyUpdater) return;
             try
             {
                 Rollback();
@@ -235,6 +243,7 @@ namespace FinkFramework.Editor.Utils
 
         private static void Rollback()
         {
+            if (!FrameworkInstallInfo.CanUseLegacyUpdater) return;
             if (!Directory.Exists(BackupPath))
                 throw new DirectoryNotFoundException("找不到更新备份：" + BackupPath);
             AssetDatabase.DeleteAsset(FrameworkPath);
@@ -258,13 +267,17 @@ namespace FinkFramework.Editor.Utils
 
         private static void ClearRecoveryFiles()
         {
+            if (!FrameworkInstallInfo.CanUseLegacyUpdater) return;
             DeleteDirectory(BackupPath);
             DeleteFile(PackagePath);
             DeleteFile(JournalPath);
         }
 
         /// <summary>下载包校验失败时只移除本次下载，不影响可能存在的异常退出恢复记录。</summary>
-        internal static void DeleteDownloadedPackage(string packagePath) => DeleteFile(packagePath);
+        internal static void DeleteDownloadedPackage(string packagePath)
+        {
+            if (FrameworkInstallInfo.CanUseLegacyUpdater) DeleteFile(packagePath);
+        }
 
         private static void DeleteDirectory(string path)
         {

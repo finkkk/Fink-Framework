@@ -71,8 +71,7 @@ namespace FinkFramework.Editor.Modules.Framework
         private void OnEnable()
         {
             dontShowAgain = EditorPrefs.GetBool(FrameworkWelcomeScheduler.DisableKey, false);
-            logo = AssetDatabase.LoadAssetAtPath<Texture2D>("Assets/FinkFramework/Editor/EditorResources/Icon/FinkFramework_logo.png"
-            );
+            logo = AssetDatabase.LoadAssetAtPath<Texture2D>(FrameworkInstallInfo.EditorResource("Icon/FinkFramework_logo.png"));
         }
 
         private void OnGUI()
@@ -111,6 +110,7 @@ namespace FinkFramework.Editor.Modules.Framework
                     "感谢您使用 Fink Framework —— Unity 模块化开发框架！\n\n" +
                     "Fink Framework 提供：数据驱动管线、UI 系统、资源加载、对象池、事件系统、" +
                     "输入系统、计时器等基础设施，适用于中小型项目的快速研发。\n\n" +
+                    "已内置 UniTask，请勿重复安装。\n" +
                     "<b>首次使用请前往 Project Settings → Fink Framework 进行基础配置。</b>",
                     FFEditorStyles.Description,
                     GUILayout.Width(ww * 0.78f)
@@ -146,8 +146,7 @@ namespace FinkFramework.Editor.Modules.Framework
 
                 GUILayout.Space(8);
 
-                if (GUILayout.Button("强制重装最新版", FFEditorStyles.BigButton, GUILayout.ExpandWidth(true)))
-                    UpdateCheckUtil.ForceUpdateLatest();
+                UpdateCheckUtil.DrawInstallButton(FFEditorStyles.BigButton, GUILayout.ExpandWidth(true));
 
                 GUILayout.EndHorizontal();
 

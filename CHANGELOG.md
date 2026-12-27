@@ -4,6 +4,21 @@
 
 ---
 
+### v1.2.1 <span style="font-size:0.8em; color:gray; font-weight:normal;">— 2026-12-27</span>
+
+双渠道发布、编辑器工具兼容与 Unity 6.7 适配
+
+- 新增 Git UPM 与离线 `.tgz` 安装渠道，继续提供传统 `.unitypackage`；两种渠道均内置 UniTask，UPM 通过 Unity 官方包管理 Newtonsoft.Json 依赖。
+- 统一编辑器资源定位，支持从两种安装位置读取欢迎页 Logo、Excel 代码模板、UI 模板及示例控件。项目配置和生成数据继续使用原有目录。
+- 按安装方式处理更新。传统包支持原有更新、重装与失败恢复；Git 安装可确认由 Package Manager 一键升级，也可复制目标版本的 Git URL。UPM 安装会跳过传统包的恢复日志。
+- 适配 Unity 6.7 的 UniTask Tracker 树控件和场景句柄 API。UI 面板与画布按场景实例处理归属、卸载清理及运行时诊断。
+- 延后自动更新检查，并在清理初始化配置对象前检查其持久化状态，修复首次创建配置时的资产错误。
+- 新增维护者打包脚本，一次导出传统安装包、Git UPM 目录和离线包，并支持指定远端推送 UPM 标签。
+
+PS: 从传统包切换到 UPM 前请备份项目并移除旧框架副本，同一项目只保留一套框架与 UniTask。Unity 6.5 及以上的 `SceneHandle.InstanceId` 和 `Handle` 返回 `ulong`，场景身份判断可直接比较 `Scene`。
+
+---
+
 ### v1.2.0 <span style="font-size:0.8em; color:gray; font-weight:normal;">— 2026-12-27</span>
 
 全框架稳定性加固、安全升级与性能优化
