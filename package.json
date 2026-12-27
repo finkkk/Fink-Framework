@@ -1,0 +1,14 @@
+{
+    "name":  "com.finkkk.finkframework",
+    "displayName":  "Fink Framework",
+    "version":  "1.2.1",
+    "unity":  "2022.3",
+    "description":  "已内置 UniTask 2.5.10，请勿重复安装。请勿同时导入 Fink Framework 的 .unitypackage。",
+    "license":  "MIT",
+    "documentationUrl":  "https://www.finkkk.cn/fink-framework",
+    "dependencies":  {
+                         "com.unity.ugui":  "1.0.0",
+                         "com.unity.textmeshpro":  "3.0.9",
+                         "com.unity.nuget.newtonsoft-json":  "3.2.1"
+                     }
+}

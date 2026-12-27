@@ -1,0 +1,39 @@
+{
+    "name": "FinkFramework.Runtime",
+    "rootNamespace": "",
+    "references": [
+        "GUID:6055be8ebefd69e48b49212b09b47b2f",
+        "GUID:f51ebe6a0ceec4240a699833d6309b23",
+        "GUID:35bff18a6690063e5e902b85502aaf17"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [
+        {
+            "name": "com.unity.inputsystem",
+            "expression": "",
+            "define": "HAS_INPUT_SYSTEM_PACKAGE"
+        },
+        {
+            "name": "com.unity.xr.interaction.toolkit",
+            "expression": "",
+            "define": "ENABLE_XRI"
+        },
+        {
+            "name": "com.unity.render-pipelines.universal",
+            "expression": "",
+            "define": "ENABLE_URP"
+        },
+        {
+            "name": "com.unity.addressables",
+            "expression": "",
+            "define": "ENABLE_ADDRESSABLES"
+        }
+    ],
+    "noEngineReferences": false
+}
