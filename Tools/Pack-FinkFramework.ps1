@@ -116,7 +116,7 @@ if ($PushUpm) {
 $sourceCommit = Invoke-PackGit -Directory $repo -GitArguments @('rev-parse', 'HEAD')
 $sourceChanges = Invoke-PackGit -Directory $repo -GitArguments @('status', '--porcelain', '--',
     'Assets/FinkFramework', 'Assets/FinkFramework.meta', 'README.md', 'CHANGELOG.md', 'LICENSE',
-    'Documentation~', 'Tools', 'Packages', 'ProjectSettings/ProjectVersion.txt')
+    'Documentation', 'Tools', 'Packages', 'ProjectSettings/ProjectVersion.txt')
 $sourceDescription = "Source checkout: $sourceCommit"
 if ($sourceChanges) { $sourceDescription += ' (includes uncommitted packaging inputs)' }
 

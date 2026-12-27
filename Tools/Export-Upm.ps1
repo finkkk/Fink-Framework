@@ -58,8 +58,8 @@ $manifest = [ordered]@{
 $manifest | ConvertTo-Json | Set-Content -LiteralPath "$target/package.json" -Encoding utf8
 Copy-Item -LiteralPath "$repo/README.md", "$repo/CHANGELOG.md" -Destination $target
 Copy-Item -LiteralPath "$repo/LICENSE" -Destination "$target/LICENSE.md"
-if (Test-Path -LiteralPath "$repo/Documentation~" -PathType Container) {
-    Copy-Item -LiteralPath "$repo/Documentation~" -Destination $target -Recurse
+if (Test-Path -LiteralPath "$repo/Documentation" -PathType Container) {
+    Copy-Item -LiteralPath "$repo/Documentation" -Destination $target -Recurse
 }
 $mit = Get-Content -LiteralPath "$repo/LICENSE" -Raw
 @"

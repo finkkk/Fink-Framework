@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="Documentation~/Images/logo.png" width="104" alt="Fink Framework">
+  <img src="Documentation/Images/logo.png" width="104" alt="Fink Framework">
 </p>
 
 <h1 align="center">Fink Framework</h1>
@@ -51,14 +51,14 @@ Git URL 需等对应 UPM 标签发布后才可安装。**同一项目只安装�
 
 在同一张表里维护多个语言的文本，按分类、关键词或缺失状态筛选，并通过 Excel 导入导出。资源表也在同一个工具窗口里。
 
-[![Unity 中的 Fink Framework 本地化语言表](Documentation~/Images/localization-table.png)](Documentation~/Images/localization-table.png)
+[![Unity 中的 Fink Framework 本地化语言表](Documentation/Images/localization-table.png)](Documentation/Images/localization-table.png)
 
 | UI 运行时调试器 | 项目设置 |
 | --- | --- |
-| [![Play Mode 下的 UI 运行时调试器](Documentation~/Images/ui-runtime-debugger.png)](Documentation~/Images/ui-runtime-debugger.png) | [![Project Settings 中的框架 UI 设置](Documentation~/Images/project-settings.png)](Documentation~/Images/project-settings.png) |
+| [![Play Mode 下的 UI 运行时调试器](Documentation/Images/ui-runtime-debugger.png)](Documentation/Images/ui-runtime-debugger.png) | [![Project Settings 中的框架 UI 设置](Documentation/Images/project-settings.png)](Documentation/Images/project-settings.png) |
 | 在 Play Mode 查看 Surface、面板生命周期、导航与资源状态。 | 集中管理 UI、存档、资源后端、输入、音频和本地化。 |
 | **数据工具面板** | **音频设置** |
-| [![Excel 数据工具面板](Documentation~/Images/data-pipeline.png)](Documentation~/Images/data-pipeline.png) | [![音频输出与混音设置](Documentation~/Images/audio-settings.png)](Documentation~/Images/audio-settings.png) |
+| [![Excel 数据工具面板](Documentation/Images/data-pipeline.png)](Documentation/Images/data-pipeline.png) | [![音频输出与混音设置](Documentation/Images/audio-settings.png)](Documentation/Images/audio-settings.png) |
 | 从 Excel 生成 C# 数据类，校验数据并导出运行时文件。 | 控制音频模块启停，选择内置或自定义 Mixer 并配置输出分组。 |
 
 截图来自 Unity 编辑器中的框架工具，语言行和面板状态使用演示数据。
