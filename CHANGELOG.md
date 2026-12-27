@@ -13,7 +13,7 @@
 - 按安装方式处理更新。传统包支持原有更新、重装与失败恢复；Git 安装可确认由 Package Manager 一键升级，也可复制目标版本的 Git URL。UPM 安装会跳过传统包的恢复日志。
 - 适配 Unity 6.7 的 UniTask Tracker 树控件和场景句柄 API。UI 面板与画布按场景实例处理归属、卸载清理及运行时诊断。
 - 延后自动更新检查，并在清理初始化配置对象前检查其持久化状态，修复首次创建配置时的资产错误。
-- 新增维护者打包脚本，一次导出传统安装包、Git UPM 目录和离线包，并支持指定远端推送 UPM 标签。
+- 新增维护者打包脚本及 Windows 双击入口 `Tools/Pack-FinkFramework.bat`（兼容 PowerShell 5.1 / 7+），支持 5 种交互模式：仅导出 UPM、仅打包 `.unitypackage`、完整双渠道打包、打包并推送以及仅推送已有 UPM 标签。
 
 PS: 从传统包切换到 UPM 前请备份项目并移除旧框架副本，同一项目只保留一套框架与 UniTask。Unity 6.5 及以上的 `SceneHandle.InstanceId` 和 `Handle` 返回 `ulong`，场景身份判断可直接比较 `Scene`。
 

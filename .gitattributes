@@ -22,6 +22,8 @@
 *.xml      text eol=lf
 *.txt      text eol=lf
 *.md       text eol=lf
+*.bat      text eol=crlf
+*.cmd      text eol=crlf
 
 ###############################################
 # 3. C# 文件强制 UTF-8（唯一安全可转码的类型）
