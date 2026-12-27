@@ -547,6 +547,57 @@ function Select-PackMode {
     }
 }
 
+function New-DeterministicMetaGuid {
+    param([Parameter(Mandatory)][string]$RelativePath)
+
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes("com.finkkk.finkframework:$RelativePath")
+        $hash = $sha.ComputeHash($bytes)
+        return (-join ($hash[0..15] | ForEach-Object { $_.ToString('x2') }))
+    }
+    finally {
+        $sha.Dispose()
+    }
+}
+
+function Write-TextScriptMeta {
+    param(
+        [Parameter(Mandatory)][string]$FilePath,
+        [Parameter(Mandatory)][string]$RelativePath
+    )
+
+    $guid = New-DeterministicMetaGuid -RelativePath $RelativePath
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $metaContent = "fileFormatVersion: 2`nguid: $guid`nTextScriptImporter:`n  externalObjects: {}`n  userData: `n  assetBundleName: `n  assetBundleVariant: `n"
+    [IO.File]::WriteAllText("$FilePath.meta", $metaContent, $utf8NoBom)
+}
+
+function Assert-UpmMetaFilesComplete {
+    param([Parameter(Mandatory)][string]$PackageRoot)
+
+    $missing = New-Object System.Collections.Generic.List[string]
+    $queue = New-Object System.Collections.Generic.Queue[string]
+    $queue.Enqueue($PackageRoot)
+    while ($queue.Count -gt 0) {
+        $dir = $queue.Dequeue()
+        foreach ($item in Get-ChildItem -LiteralPath $dir -Force) {
+            if ($item.Name.StartsWith('.') -or $item.Name.EndsWith('~') -or $item.Extension -eq '.meta') {
+                continue
+            }
+            if (!(Test-Path -LiteralPath ($item.FullName + '.meta') -PathType Leaf)) {
+                $missing.Add($item.FullName.Substring($PackageRoot.Length).TrimStart('\', '/'))
+            }
+            if ($item.PSIsContainer) {
+                $queue.Enqueue($item.FullName)
+            }
+        }
+    }
+    if ($missing.Count -gt 0) {
+        throw "UPM 包中以下条目缺少 .meta 文件（会导致 Unity PackageCache 报错）：`n  - $($missing -join "`n  - ")"
+    }
+}
+
 function Export-UpmPackage {
     param(
         [Parameter(Mandatory)][string]$RepositoryRoot,
@@ -601,10 +652,13 @@ function Export-UpmPackage {
     $manifestJson = ($manifest | ConvertTo-Json) -replace "`r`n", "`n"
     [IO.File]::WriteAllText((Join-Path $target 'package.json'), "$manifestJson`n", $utf8NoBom)
 
-    Copy-Item -LiteralPath "$RepositoryRoot/README.md", "$RepositoryRoot/CHANGELOG.md" -Destination $target
+    # UPM 包内使用 Documentation~（带 ~ 后缀）避免 Unity 报错或把 README 截图当作纹理导入，并同步调整包内 README 图片路径。
+    $readmeText = ([IO.File]::ReadAllText((Join-Path $RepositoryRoot 'README.md'), [Text.Encoding]::UTF8)) -replace 'Documentation/Images/', 'Documentation~/Images/'
+    [IO.File]::WriteAllText((Join-Path $target 'README.md'), $readmeText, $utf8NoBom)
+    Copy-Item -LiteralPath "$RepositoryRoot/CHANGELOG.md" -Destination "$target/CHANGELOG.md"
     Copy-Item -LiteralPath "$RepositoryRoot/LICENSE" -Destination "$target/LICENSE.md"
     if (Test-Path -LiteralPath "$RepositoryRoot/Documentation" -PathType Container) {
-        Copy-Item -LiteralPath "$RepositoryRoot/Documentation" -Destination $target -Recurse
+        Copy-Item -LiteralPath "$RepositoryRoot/Documentation" -Destination (Join-Path $target 'Documentation~') -Recurse
     }
     $mit = (Get-Content -LiteralPath "$RepositoryRoot/LICENSE" -Raw -Encoding UTF8) -replace "`r`n", "`n"
     $notices = @"
@@ -626,6 +680,13 @@ See Plugins/Odin/OdinSerializer/LICENSE.
 "@
     $notices = ($notices -replace "`r`n", "`n")
     [IO.File]::WriteAllText((Join-Path $target 'Third Party Notices.md'), "$notices`n", $utf8NoBom)
+
+    # 为 UPM 根目录所有非隐藏文本文件生成固定 GUID 的 .meta，防止 PackageCache 报错。
+    foreach ($rootFile in 'package.json', 'README.md', 'CHANGELOG.md', 'LICENSE.md', 'Third Party Notices.md') {
+        Write-TextScriptMeta -FilePath (Join-Path $target $rootFile) -RelativePath $rootFile
+    }
+    Assert-UpmMetaFilesComplete -PackageRoot $target
+
     Write-Host "已生成 $target（建议标签 upm-$Version）。$($manifest.description)"
 }
 
