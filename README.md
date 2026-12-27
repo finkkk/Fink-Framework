@@ -15,12 +15,26 @@
 </p>
 
 <p align="center">
+  <a href="#简介">简介</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#核心模块">核心模块</a> ·
   <a href="#编辑器工具预览">编辑器工具</a> ·
   <a href="#目录结构">目录结构</a> ·
   <a href="CHANGELOG.md">更新日志</a>
 </p>
+
+---
+
+## 简介
+
+**Fink Framework** 是一套面向 Unity 单人与中小团队的模块化基础框架，围绕日常游戏开发最常遇到的核心环节（UI、本地化、数据管线、存档、资源加载、输入、音频、场景与运行时基础服务），提供**统一入口、可视化配置与配套编辑器工作流**。
+
+它不取代 Unity 原生开发方式，而是帮你抽离重复的基础设施建设，让团队把精力集中在玩法与内容本身：
+
+- **模块化与按需启用**：音频、本地化、输入、资源后端等模块均独立拆分 `ScriptableObject` 配置，不使用的模块可直接关闭，零额外心智负担；配置资产缺失时自动补建或回退内存默认值。
+- **编辑器工具驱动**：从 Excel 配表生成、UI 面板创建与资源注册、本地化多语言编辑，到运行期 UI 调试、构建前检查与项目统计归档，常用流程均可可视化完成。
+- **同步与异步兼顾**：基于 UniTask 构建异步加载与任务链路，同时保留常用同步接口，适配桌面端及移动端（如 `StreamingAssets` URI）。
+- **环境自动识别与双渠道发行**：自动检测 UGUI、TextMeshPro、Input System、XR、URP 与 Addressables；同时提供传统 `.unitypackage`、Git UPM 与离线 `.tgz` 三种安装方式，并内置双渠道更新检查。
 
 ---
 
@@ -58,40 +72,42 @@ https://github.com/finkkk/Fink-Framework.git#upm-1.2.1
 
 ## 核心模块
 
+框架按职责分为业务系统、交互与场景、基础服务与工具集三层，各模块边界清晰，既可整体接入，也可按需单独使用。
+
 ### 核心业务系统
 
 | 模块 | 关键类型 | 核心能力 |
 | :--- | :--- | :--- |
-| **UI 系统** | `UIManager` · `BasePanel` · `UISurface` | 强类型打开与预加载、异步面板、参数注入、导航栈、模态遮罩、转场动画、多 Surface、URP 适配及安全区（`UISafeArea`）。 |
-| **本地化系统** | `LocalizationManager` · `FinkLocalized*` | 文本与资源双表（支持文本、图片、字体、TMP 字体与音频组件）、语言回退、占位符格式化、运行时清单与质量检查。 |
-| **数据管线** | `DataUtil` · `DataManifest` | Excel → C# → JSON / Binary 自动化管线，内置 Unity 常用类型 Json 转换器、字段校验、清单与构建前检查。 |
-| **存档系统** | `SavesManager` · `SaveSlot<T>` | 全局与槽位存档、异步读写、自动存档、历史备份、损坏修复（`RepairAsync`）、AES + HMAC-SHA256 加密及字段重命名兼容。 |
-| **资源加载** | `ResManager` · `IResProvider` | 统一同步/异步句柄与批量操作、常驻资源锁定保护，支持 `Resources`、`Addressables`、`AssetBundle`、`File`、`Web`、`Editor` 六种后端。 |
+| **UI 系统** | `UIManager` · `BasePanel` · `UISurface` | 强类型打开与预加载、异步面板、参数注入、导航栈、模态遮罩、转场动画、多 Surface、自定义 Canvas、URP 适配及安全区（`UISafeArea`）；支持从 `Resources`、跟随资源后端或自定义来源加载。 |
+| **本地化系统** | `LocalizationManager` · `FinkLocalized*` | 文本与资源双表管理，内置文本、图片、字体、TMP 字体与音频绑定组件；支持语言回退、占位符格式化、运行时清单、质量检查与 Excel 双向导入导出。 |
+| **数据管线** | `DataUtil` · `DataManifest` | Excel → C# → JSON / Binary 自动化管线，支持目录结构保持、Binary / JSON 双模式、可选 AES 加密、Unity 常用类型 Json 转换器、字段校验、清单与构建前检查。 |
+| **存档系统** | `SavesManager` · `SaveSlot<T>` | 全局与多槽位存档、快照式异步读写、原子替换、自动存档、即时与历史备份、损坏修复（`RepairAsync`）、后台线程 GZip + AES + HMAC-SHA256 加密（兼容旧密文）及字段重命名兼容。 |
+| **资源加载** | `ResManager` · `IResProvider` | 统一同步、异步、句柄与批量加载接口；支持引用计数与常驻资源锁定保护（切场景默认保留），通过 Provider 机制无缝切换 `Resources`、`Addressables`、`AssetBundle`、`File`、`Web` 与 `Editor`。 |
 
 ### 输入、音频与场景
 
 | 模块 | 关键类型 | 核心能力 |
 | :--- | :--- | :--- |
-| **输入系统** | `NewInputManager` · `LegacyInputManager` · `DeviceDetectionManager` | 兼容新 Input System 与旧 Input Manager，支持运行期改键、冲突检测（`Warning` / `Strict`）、绑定持久化与输入设备自动识别。 |
-| **音频系统** | `AudioManager` · `AudioOperation` | 全局 / BGM / 音效分级音量控制、自定义 Mixer 分组、异步播放句柄、对象池复用与活跃 BGM 常驻保护。 |
-| **场景管理** | `ScenesManager` · `SceneHandle` | 同步/异步切换、叠加场景加载卸载、按场景实例清理资源，并兼容 Unity 6.7 场景句柄 API。 |
+| **输入系统** | `NewInputManager` · `LegacyInputManager` · `DeviceDetectionManager` | 统一封装新版 Input System 与旧版 Input Manager，支持运行期交互式改键、组合绑定事务、冲突检测（`Warning` / `Strict`）、绑定持久化与输入设备（键鼠/手柄/触摸）自动识别。 |
+| **音频系统** | `AudioManager` · `AudioOperation` | 支持内置或自定义 `AudioMixer` 与分级输出分组、全局/BGM/音效音量控制、异步播放句柄、对象池复用与活跃 BGM 常驻保护，可按需一键启停。 |
+| **场景管理** | `ScenesManager` · `SceneHandle` | 支持同步/异步单场景切换、切换前统一清理流程（保留常驻资源）、叠加场景加载卸载与按场景实例清理，并兼容 Unity 6.7 场景句柄 API。 |
 
 ### 基础服务与工具集
 
 | 模块 | 关键类型 | 核心能力 |
 | :--- | :--- | :--- |
-| **事件中心** | `EventManager` · `EventAutoBinder` | 高性能发布订阅中心，提供 `EventAutoBinder` 自动管理监听生命周期，防止泄漏。 |
-| **对象池** | `PoolManager` · `GameObjectPool` · `IPoolable` | 预制体实例归属追踪、预加载、池满复用与安全回收。 |
-| **计时器** | `TimerManager` · `TimerItem` | 延时与循环任务调度，支持时间缩放切换与回调异常隔离。 |
-| **生命周期与单例** | `MonoManager` · `Singleton*` | 统一非 `MonoBehaviour` 帧循环驱动，内置 `Singleton`、`SingletonMono`、`SingletonAutoMono` 三类单例基类。 |
-| **模块化配置** | `*SettingsAsset` · `*RuntimeLoader` | 按模块拆分 ScriptableObject 配置，由 `GlobalSettingsAsset` 统一索引，缺失时自动补建或回退默认配置。 |
-| **日志、可视化与工具** | `LogUtil` · `LogUI` · `GizmosAdapter` · `*Util` | 统一日志与运行时日志面板、解耦编辑器/运行时的 Gizmos 桥接，以及 `MathUtil` / `ParseUtil` / `PathUtil` / `TextsUtil` 常用工具。 |
+| **事件中心** | `EventManager` · `EventAutoBinder` | 支持无参/带参枚举事件与粘性事件，提供 `EventAutoBinder` 自动托管监听生命周期，减少手动解绑遗漏。 |
+| **对象池** | `PoolManager` · `GameObjectPool` · `IPoolable` | 支持 GameObject 与普通 C# 对象复用，具备实例归属追踪、预加载、池满复用与安全回收。 |
+| **计时器** | `TimerManager` · `TimerItem` | 提供延时、循环、无限、缩放/非缩放时间计时任务，支持暂停、恢复、批量控制与回调异常隔离。 |
+| **生命周期与单例** | `MonoManager` · `Singleton*` | 为普通 C# 类提供统一帧循环与协程驱动；内置纯逻辑 `Singleton`、场景挂载 `SingletonMono` 与自动创建常驻 `SingletonAutoMono`。 |
+| **模块化配置** | `*SettingsAsset` · `*RuntimeLoader` | 在 `Project Settings → Fink Framework` 按模块拆分维护，由 `GlobalSettingsAsset` 统一索引，编辑器与运行时缺失时自动兜底。 |
+| **日志、可视化与工具** | `LogUtil` · `LogUI` · `GizmosAdapter` · `*Util` | 统一分级日志与异常日志（`LogException`）、运行时日志面板、编辑器/运行时解耦的 Gizmos 绘制桥接，以及 `MathUtil`、`ParseUtil`、`PathUtil`、`TextsUtil` 常用工具。 |
 
 ---
 
 ## 编辑器工具预览
 
-> **说明**：下方截图**仅展示部分编辑器界面**（使用演示数据），点击图片可查看原图。完整工具与配置入口见随后的工具一览表。
+> **说明**：下方四宫格**仅展示部分编辑器界面**（使用演示数据），点击图片可查看原图。此外框架还内置欢迎使用面板、UI 面板生成器（自动生成脚本/预制体与资源注册）、数据工具面板、本地化资源表、项目统计与归档面板、构建前检查及双渠道更新器等工具。
 
 <table>
   <tr>
@@ -108,36 +124,17 @@ https://github.com/finkkk/Fink-Framework.git#upm-1.2.1
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <a href="Documentation/Images/data-pipeline.png"><img src="Documentation/Images/data-pipeline.png" width="100%" alt="数据工具面板"></a><br>
-      <strong>数据工具面板</strong><br>
-      <sub>从 Excel 生成 C# 数据类，执行字段校验并导出 JSON / Binary 文件</sub>
-    </td>
-    <td width="50%" align="center" valign="top">
       <a href="Documentation/Images/audio-settings.png"><img src="Documentation/Images/audio-settings.png" width="100%" alt="音频设置"></a><br>
       <strong>音频设置</strong><br>
       <sub>控制音频模块启停，配置内置或自定义 Mixer 及各级输出分组</sub>
     </td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center" valign="top">
-      <a href="Documentation/Images/project-settings.png"><img src="Documentation/Images/project-settings.png" width="48%" alt="项目设置"></a><br>
+    <td width="50%" align="center" valign="top">
+      <a href="Documentation/Images/project-settings.png"><img src="Documentation/Images/project-settings.png" width="100%" alt="项目设置"></a><br>
       <strong>项目设置</strong><br>
       <sub>集中管理 UI、本地化、数据管线、存档、资源后端、输入与音频</sub>
     </td>
   </tr>
 </table>
-
-### 完整编辑器工具一览
-
-| 分类 | 入口 / 工具 | 说明 |
-| :--- | :--- | :--- |
-| **框架入口** | `欢迎使用面板` | 首次接入引导、快捷入口与版本信息。 |
-| **UI 系统** | `创建 UI 面板` · `运行时 UI 调试器` · `UI 系统配置` | 可视化生成面板脚本/预制体与资源注册，实时诊断运行状态与 Canvas 配置。 |
-| **本地化系统** | `本地化语言表` · `本地化资源表` · `本地化配置` | 增删改查、撤销重做、差异预览、占位符/质量检查与 Excel 双向导入导出。 |
-| **数据管线** | `数据工具面板` · `数据管线配置` | Excel 解析、C# 代码生成、JSON / Binary 导出、数据清理与质量校验。 |
-| **统计与归档** | `项目统计面板` · `项目归档面板` | 代码与资源统计概览及项目归档管理。 |
-| **设置中心** | `Project Settings → Fink Framework` | 总览、框架与构建检查、UI、本地化、数据、存档、资源后端（含 AB / Addressables）、输入与音频配置。 |
-| **工程辅助** | 构建前检查 · 双渠道更新器 · Gizmos 桥接 | 打包前自动校验资源/数据/音频/本地化配置，支持传统包与 Git UPM 更新检查与升级。 |
 
 ---
 
