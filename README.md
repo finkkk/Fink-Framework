@@ -151,6 +151,6 @@ Assets/FinkFramework/
 
 ## 文档与致谢
 
-- **链接**：[使用文档](https://www.finkkk.cn/fink-framework) · [GitHub Releases](https://github.com/finkkk/Fink-Framework/releases) · [更新日志](CHANGELOG.md) · [百度网盘镜像（提取码 2333）](https://pan.baidu.com/s/1obZYHwBI4ZVnavCiCPE8BA?pwd=2333)
+- **链接**：[使用文档](https://www.finkkk.cn/fink-framework) · [GitHub Releases](https://github.com/finkkk/Fink-Framework/releases) · [更新日志](CHANGELOG.md)
 - **致谢**：感谢 [UniTask](https://github.com/Cysharp/UniTask)、[Odin Serializer](https://github.com/TeamSirenix/odin-serializer)、[ExcelDataReader](https://github.com/ExcelDataReader/ExcelDataReader)、[Newtonsoft.Json](https://github.com/JamesNK/Newtonsoft.Json)、[Json.NET Converters](https://assetstore.unity.com/packages/tools/input-management/json-net-converters-simple-compatible-solution-58621) 和 [唐老狮 Unity 程序基础课程](https://www.yxtown.com/goods/show/32) 的贡献与启发。
 - **协议与联系**：开源协议为 [MIT License](https://github.com/finkkk/Fink-Framework/blob/main/LICENSE)。问题与建议欢迎提交 [GitHub Issue](https://github.com/finkkk/Fink-Framework/issues) 或加入 QQ 群 `1125852721`；作者联系方式：QQ `3216208105` · 微信 `FLX2217183968` · [finkkk.cn](https://finkkk.cn)。
